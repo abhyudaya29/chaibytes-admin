@@ -1,9 +1,8 @@
+import { BrandLogo } from '../components/BrandLogo';
 import React, { useEffect, useMemo, useRef } from "react";
 import {
   ArrowRight,
   ChevronDown,
-  Code2,
-  Coffee,
   Eye,
   EyeOff,
   FileText,
@@ -26,6 +25,7 @@ import { api } from "../services/api";
 
 interface AuthProps {
   onAuthSuccess: () => void;
+  sessionExpired?: boolean;
 }
 
 type AuthMode = "signup" | "login";
@@ -103,8 +103,8 @@ const strengthStyles = [
 /*                                Main Auth                                   */
 /* -------------------------------------------------------------------------- */
 
-export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
-  const [mode, setMode] = React.useState<AuthMode>("signup");
+export const Auth: React.FC<AuthProps> = ({ onAuthSuccess, sessionExpired }) => {
+  const [mode, setMode] = React.useState<AuthMode>("login");
 
   const [showPassword, setShowPassword] = React.useState(false);
   const [showConfirmPassword, setShowConfirmPassword] =
@@ -114,7 +114,7 @@ export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   const [termsAccepted, setTermsAccepted] = React.useState(false);
 
   const [loading, setLoading] = React.useState(false);
-  const [error, setError] = React.useState("");
+  const [error, setError] = React.useState(sessionExpired ? 'Your session expired. Sign in to return to the page you were on.' : '');
   const [touchedConfirm, setTouchedConfirm] = React.useState(false);
 
   const [signup, setSignup] = React.useState<SignupFormState>({
@@ -258,9 +258,9 @@ export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     <main className="relative min-h-screen overflow-hidden bg-[#090806] text-white">
       {/* Background glow */}
       <div className="pointer-events-none absolute inset-0">
-        <div className="absolute -left-40 -top-40 h-[500px] w-[500px] rounded-full bg-[#C8430A]/[0.08] blur-[120px]" />
+        <div className="absolute -left-40 -top-40 h-[500px] w-[500px] rounded-full bg-brand-espresso/[0.08] blur-[120px]" />
 
-        <div className="absolute -bottom-52 right-[-100px] h-[600px] w-[600px] rounded-full bg-[#E8722A]/[0.10] blur-[150px]" />
+        <div className="absolute -bottom-52 right-[-100px] h-[600px] w-[600px] rounded-full bg-brand-caramel/[0.10] blur-[150px]" />
 
         <div
           className="
@@ -413,7 +413,7 @@ const AuthForm: React.FC<AuthFormProps> = ({
     <div className="flex min-h-[680px] flex-col px-6 py-7 sm:px-10 sm:py-9 lg:px-14 lg:py-10">
       {/* Header */}
       <div className="flex items-center justify-between gap-5">
-        <ChaibytesLogo />
+        <BrandLogo />
 
         <span
           className="
@@ -439,9 +439,9 @@ const AuthForm: React.FC<AuthFormProps> = ({
           {/* Heading */}
           <div className="mb-7">
             <div className="mb-4 flex items-center gap-2">
-              <div className="h-1.5 w-1.5 rounded-full bg-[#E8722A]" />
+              <div className="h-1.5 w-1.5 rounded-full bg-brand-caramel" />
 
-              <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#E8722A]">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand-caramel">
                 {isSignup
                   ? "Create workspace"
                   : "Welcome back"}
@@ -569,10 +569,10 @@ const AuthForm: React.FC<AuthFormProps> = ({
                       px-3.5
                       transition-all duration-200
                       hover:border-white/[0.14]
-                      focus-within:border-[#E8722A]/60
+                      focus-within:border-brand-caramel/60
                       focus-within:bg-white/[0.04]
                       focus-within:ring-4
-                      focus-within:ring-[#E8722A]/[0.06]
+                      focus-within:ring-brand-caramel/[0.06]
                     "
                   >
                     <Users className="mr-3 h-[18px] w-[18px] shrink-0 text-white/30" />
@@ -755,17 +755,17 @@ const AuthForm: React.FC<AuthFormProps> = ({
                       rounded
                       border-white/20
                       bg-white/5
-                      accent-[#E8722A]
+                      accent-brand-caramel
                     "
                   />
 
                   <span>
                     I agree to the{" "}
-                    <span className="font-medium text-white/65 hover:text-[#E8722A]">
+                    <span className="font-medium text-white/65 hover:text-brand-caramel">
                       Terms of Service
                     </span>{" "}
                     and{" "}
-                    <span className="font-medium text-white/65 hover:text-[#E8722A]">
+                    <span className="font-medium text-white/65 hover:text-brand-caramel">
                       Privacy Policy
                     </span>
                     .
@@ -844,7 +844,7 @@ const AuthForm: React.FC<AuthFormProps> = ({
                         h-4 w-4 rounded
                         border-white/20
                         bg-white/5
-                        accent-[#E8722A]
+                        accent-brand-caramel
                       "
                     />
 
@@ -873,12 +873,12 @@ const AuthForm: React.FC<AuthFormProps> = ({
               flex h-12 w-full
               items-center justify-center gap-2
               rounded-xl
-              bg-[#E8722A]
+              bg-brand-caramel
               text-sm font-semibold
               text-[#170B04]
               shadow-[0_8px_30px_rgba(232,114,42,0.16)]
               transition-all duration-200
-              hover:bg-[#F07D32]
+              hover:bg-brand-honey
               hover:shadow-[0_10px_35px_rgba(232,114,42,0.25)]
               active:scale-[0.99]
               disabled:pointer-events-none
@@ -921,9 +921,9 @@ const AuthForm: React.FC<AuthFormProps> = ({
               className="
                 ml-2
                 font-semibold
-                text-[#E8722A]
+                text-brand-caramel
                 transition-colors
-                hover:text-[#F58B45]
+                hover:text-brand-honey
                 focus:outline-none
               "
             >
@@ -997,10 +997,10 @@ const AuthInput: React.FC<AuthInputProps> = ({
               : `
                 border-white/[0.08]
                 hover:border-white/[0.14]
-                focus-within:border-[#E8722A]/60
+                focus-within:border-brand-caramel/60
                 focus-within:bg-white/[0.04]
                 focus-within:ring-4
-                focus-within:ring-[#E8722A]/[0.06]
+                focus-within:ring-brand-caramel/[0.06]
               `
           }
         `}
@@ -1097,45 +1097,6 @@ const PasswordToggle: React.FC<{
 };
 
 /* -------------------------------------------------------------------------- */
-/*                              Chaibytes Logo                                */
-/* -------------------------------------------------------------------------- */
-
-const ChaibytesLogo = () => {
-  return (
-    <div className="flex items-center gap-3">
-      <div
-        className="
-          relative flex h-10 w-10
-          items-center justify-center
-          rounded-xl
-          border border-[#E8722A]/30
-          bg-[#E8722A]/[0.08]
-        "
-      >
-        <Coffee className="h-5 w-5 text-[#E8722A]" />
-
-        <Code2 className="absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded bg-[#0D0B08] text-white" />
-      </div>
-
-      <div>
-        <div className="text-[21px] font-bold leading-none tracking-[-0.04em]">
-          <span className="text-[#E8722A]">
-            chai
-          </span>
-          <span className="text-white">
-            bytes
-          </span>
-        </div>
-
-        <p className="mt-1 text-[8px] font-medium uppercase tracking-[0.2em] text-white/25">
-          Brew. Code. Connect.
-        </p>
-      </div>
-    </div>
-  );
-};
-
-/* -------------------------------------------------------------------------- */
 /*                              Product Panel                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1157,9 +1118,9 @@ const ProductPanel: React.FC<{
     >
       {/* Background */}
       <div className="pointer-events-none absolute inset-0">
-        <div className="absolute -right-32 -top-32 h-[420px] w-[420px] rounded-full bg-[#E8722A]/[0.16] blur-[110px]" />
+        <div className="absolute -right-32 -top-32 h-[420px] w-[420px] rounded-full bg-brand-caramel/[0.16] blur-[110px]" />
 
-        <div className="absolute -bottom-40 left-0 h-[450px] w-[450px] rounded-full bg-[#C8430A]/[0.12] blur-[130px]" />
+        <div className="absolute -bottom-40 left-0 h-[450px] w-[450px] rounded-full bg-brand-espresso/[0.12] blur-[130px]" />
 
         <div
           className="
@@ -1177,12 +1138,12 @@ const ProductPanel: React.FC<{
             className="
               inline-flex items-center gap-2
               rounded-full
-              border border-[#E8722A]/20
-              bg-[#E8722A]/[0.07]
+              border border-brand-caramel/20
+              bg-brand-caramel/[0.07]
               px-3 py-1.5
               text-[10px] font-semibold
               uppercase tracking-[0.15em]
-              text-[#E8722A]
+              text-brand-caramel
             "
           >
             <Sparkles className="h-3 w-3" />
@@ -1195,7 +1156,7 @@ const ProductPanel: React.FC<{
               <>
                 Your business.
                 <br />
-                <span className="text-[#E8722A]">
+                <span className="text-brand-caramel">
                   One workspace.
                 </span>
               </>
@@ -1203,7 +1164,7 @@ const ProductPanel: React.FC<{
               <>
                 Everything where
                 <br />
-                <span className="text-[#E8722A]">
+                <span className="text-brand-caramel">
                   you left it.
                 </span>
               </>
@@ -1267,8 +1228,8 @@ const DashboardPreview = () => {
         {/* Dashboard header */}
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#E8722A]/10">
-              <LayoutDashboard className="h-3.5 w-3.5 text-[#E8722A]" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand-caramel/10">
+              <LayoutDashboard className="h-3.5 w-3.5 text-brand-caramel" />
             </div>
 
             <div>
@@ -1322,7 +1283,7 @@ const DashboardPreview = () => {
               Recent activity
             </p>
 
-            <span className="text-[8px] text-[#E8722A]">
+            <span className="text-[8px] text-brand-caramel">
               View all
             </span>
           </div>
@@ -1446,7 +1407,7 @@ const ActivityItem: React.FC<{
           bg-white/[0.025]
         "
       >
-        <Icon className="h-3.5 w-3.5 text-[#E8722A]" />
+        <Icon className="h-3.5 w-3.5 text-brand-caramel" />
       </div>
 
       <div className="min-w-0 flex-1">
@@ -1488,11 +1449,11 @@ const MiniFeature: React.FC<{
         bg-white/[0.02]
         px-2 py-3
         transition-all duration-200
-        hover:border-[#E8722A]/20
-        hover:bg-[#E8722A]/[0.04]
+        hover:border-brand-caramel/20
+        hover:bg-brand-caramel/[0.04]
       "
     >
-      <Icon className="h-4 w-4 text-white/25 transition-colors group-hover:text-[#E8722A]" />
+      <Icon className="h-4 w-4 text-white/25 transition-colors group-hover:text-brand-caramel" />
 
       <span className="text-[8px] font-medium text-white/30 transition-colors group-hover:text-white/60">
         {label}

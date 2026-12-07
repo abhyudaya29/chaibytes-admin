@@ -12,8 +12,10 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
-import type { ConnectResendPayload, GoogleCalendarStatus, ResendIntegration } from '../services/api';
+import type { ConnectResendPayload, ResendIntegration } from '../services/api';
 import { useChai } from '../context/ChaiContext';
+import { useCalendarStatus } from '../components/booking/useCalendarStatus';
+import { BookingLink } from '../components/booking/BookingUI';
 
 const emptyForm: ConnectResendPayload = {
   api_key: '',
@@ -36,10 +38,7 @@ export const Integrations: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [error, setError] = useState('');
-  const [googleCalendar, setGoogleCalendar] = useState<GoogleCalendarStatus | null>(null);
-  const [googleLoading, setGoogleLoading] = useState(true);
-  const [googleConnecting, setGoogleConnecting] = useState(false);
-  const [confirmGoogleDisconnect, setConfirmGoogleDisconnect] = useState(false);
+  const { calendar: googleCalendar, error: googleError } = useCalendarStatus();
 
   const loadIntegration = async () => {
     setLoading(true);
@@ -65,39 +64,17 @@ export const Integrations: React.FC = () => {
     loadIntegration();
   }, []);
 
-  const loadGoogleCalendar = async () => {
-    setGoogleLoading(true);
-    try {
-      const status = await api.getGoogleCalendarStatus();
-      setGoogleCalendar(status);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load Google Calendar status.');
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('connected') === 'true') {
-      window.history.replaceState({}, '', '/settings/integrations');
-      addToast('Google Calendar connected', 'success');
-    }
-    loadGoogleCalendar();
-  }, []);
-
   // Close the drawer / dialogs with Escape
   useEffect(() => {
-    if (!modalOpen && !confirmDisconnect && !confirmGoogleDisconnect) return;
+    if (!modalOpen && !confirmDisconnect) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setModalOpen(false);
       setConfirmDisconnect(false);
-      setConfirmGoogleDisconnect(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [modalOpen, confirmDisconnect, confirmGoogleDisconnect]);
+  }, [modalOpen, confirmDisconnect]);
 
   const connect = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -139,29 +116,8 @@ export const Integrations: React.FC = () => {
     }
   };
 
-  const connectGoogleCalendar = async () => {
-    setGoogleConnecting(true);
-    try {
-      window.location.assign(await api.getGoogleCalendarAuthorizationUrl());
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : 'Failed to start Google connection', 'error');
-      setGoogleConnecting(false);
-    }
-  };
-
-  const disconnectGoogleCalendar = async () => {
-    try {
-      await api.disconnectGoogleCalendar();
-      setGoogleCalendar({ connected: false });
-      setConfirmGoogleDisconnect(false);
-      addToast('Google Calendar disconnected', 'info');
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : 'Failed to disconnect Google Calendar', 'error');
-    }
-  };
-
   const connected = Boolean(integration?.configured || integration?.status === 'connected');
-  const googleConnected = Boolean(googleCalendar?.connected);
+  const googleConnected = Boolean(googleCalendar?.connected && googleCalendar.availability_authorized);
   const domainSet = Boolean(integration?.sending_domain);
   const steps = [connected, domainSet, googleConnected];
   const doneSteps = steps.filter(Boolean).length;
@@ -257,23 +213,17 @@ export const Integrations: React.FC = () => {
             name="Google Calendar"
             description="Create calendar events and Google Meet links for booked leads."
             connected={googleConnected}
-            loading={googleLoading}
-            emptyText="Connect your organization's calendar so leads can book meetings with your team."
+            loading={!googleCalendar && !googleError}
+            emptyText={googleError || (googleCalendar?.connected ? "Reconnect the same account to grant access to busy times." : "Connect your organization’s calendar to manage bookings.")}
             emptyAction={
-              <PrimaryButton onClick={connectGoogleCalendar} disabled={googleConnecting}>
-                {googleConnecting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                ) : (
-                  <Link2 className="h-3.5 w-3.5" />
-                )}
-                {googleConnecting ? 'Redirecting to Google…' : 'Connect Google Calendar'}
-              </PrimaryButton>
+              <BookingLink to="/bookings/calendar" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border-app px-3 hover:bg-hover-app">
+                <Link2 size={16} /> Manage Google Calendar
+              </BookingLink>
             }
             footer={
-              <DangerButton onClick={() => setConfirmGoogleDisconnect(true)}>
-                <Trash2 className="h-3.5 w-3.5" />
-                Disconnect
-              </DangerButton>
+              <BookingLink to="/bookings/calendar" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border-app px-3 hover:bg-hover-app">
+                <Link2 size={16} /> Manage Google Calendar
+              </BookingLink>
             }
           >
             <dl className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
@@ -441,14 +391,6 @@ export const Integrations: React.FC = () => {
         />
       )}
 
-      {confirmGoogleDisconnect && (
-        <ConfirmDialog
-          title="Disconnect Google Calendar?"
-          body="Leads won't be able to book meetings until your organization connects Google again."
-          onCancel={() => setConfirmGoogleDisconnect(false)}
-          onConfirm={disconnectGoogleCalendar}
-        />
-      )}
     </div>
   );
 };
@@ -565,7 +507,7 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement>;
 const PrimaryButton = ({ className = '', ...props }: ButtonProps) => (
   <button
     {...props}
-    className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-app px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 dark:text-black ${focusRing} ${className}`}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-app px-3.5 py-2 text-sm font-medium text-action-app shadow-sm transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 dark:text-black ${focusRing} ${className}`}
   />
 );
 

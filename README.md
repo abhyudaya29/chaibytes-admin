@@ -15,6 +15,15 @@ It uses a Vite frontend and connects to the shared FlowNex API. CRM and authenti
 - Bearer-token and organization data stored in local storage
 - Logout with local CRM credentials cleared
 
+### Super-admin support
+
+- Super-admin accounts can review organizations, their users, and platform audit activity from **Platform → Super admin**
+- Request a one-time password reset email for a customer; admin-initiated resets for other super-admin accounts are blocked
+- Customers complete the reset at `/reset-password?token=...` with a password of at least 12 characters
+- Passwords and password hashes are never displayed in the portal
+
+Provision super-admin access in the FlowNext backend after applying its migrations (`python -m alembic upgrade head`), then run `python -m app.scripts.seed_superadmin` with `SUPERADMIN_PASSWORD` provided by your deployment secret manager. The seed command is explicit and is not part of application startup.
+
 ### Dashboard
 
 - Workspace metrics for open leads, email messages, subscribers, sent campaigns, clients, and content
@@ -31,9 +40,18 @@ It uses a Vite frontend and connects to the shared FlowNex API. CRM and authenti
 - Lead pipeline for new, contacted, booked, closed, and lost records
 - Trigger lead automations
 - Send template emails to individual leads
-- Connect a lead to Google Calendar
-- Schedule, reschedule, and cancel Google Meet bookings
-- View lead email history and upcoming meetings
+- Review requested times and hold expiry from a lead profile
+- Schedule, reschedule, and cancel Google Calendar bookings
+- View lead email history
+
+### Session bookings
+
+- Review active website requests in **Bookings → Requests**. Confirm the requested time to create the Google Calendar event and send the visitor a Meet invitation. Decline to release the hold.
+- Set the organization time zone, weekly windows, duration, gap, daily limit, and hold time in **Weekly hours**.
+- Use **Google Calendar** to connect your organization’s shared primary calendar, grant busy-time access, and see upcoming events.
+- Open a lead profile to schedule manually or manage an existing booking. Manual scheduling can use times outside the public weekly hours.
+
+The FlowNext backend needs the booking migration (`alembic upgrade head`), the Google Calendar API enabled, and a Web OAuth client with the exact backend callback registered. Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_TOKEN_ENCRYPTION_KEY`, `FRONTEND_URL`, and `CORS_ORIGINS` on the backend. Use the admin portal for `FRONTEND_URL` and include both the portal and website origins in `CORS_ORIGINS`. Reconnect the same Google account if the portal reports missing busy-time permission.
 
 ### Clients and Accounts
 
@@ -123,6 +141,9 @@ It uses a Vite frontend and connects to the shared FlowNex API. CRM and authenti
 | --- | --- |
 | `/` | Dashboard |
 | `/leads` | Leads CRM |
+| `/bookings` | Pending booking requests |
+| `/bookings/hours` | Weekly hours and booking rules |
+| `/bookings/calendar` | Google Calendar connection and upcoming events |
 | `/subscribers` | Subscribers and campaigns |
 | `/content` | Blog content engine |
 | `/clients` | Client accounts |
@@ -133,7 +154,7 @@ It uses a Vite frontend and connects to the shared FlowNex API. CRM and authenti
 | `/email/activity` | Email delivery activity |
 | `/settings` | Account and API settings |
 | `/settings/integrations` | Resend and Google integrations |
-| `/settings/google` | Google and integration configuration |
+| `/settings/google` | Google OAuth return and Calendar view |
 
 The application uses history-based routing and includes an Nginx SPA fallback for direct route loads.
 
@@ -157,13 +178,14 @@ src/
     Layout.tsx               Workspace navigation and global header
     CommandPalette.tsx       Keyboard-driven workspace actions
     ComposeEmail.tsx         Manual email composer
-    Watermark.tsx            Portal background branding
+    BrandLogo.tsx            ChaiBytes logo
   context/
     ChaiContext.tsx          Shared application state and API data loading
   pages/
     Auth.tsx                 Signup and login
     Dashboard.tsx            CRM overview and analytics
-    Leads.tsx                Lead pipeline and bookings
+    Leads.tsx                Lead pipeline and lead profiles
+    Bookings.tsx             Requests, weekly hours, and Google Calendar
     Clients.tsx              Client accounts, proposals, contracts
     Blogs.tsx                Markdown content editor
     Newsletter.tsx           Subscribers and campaigns

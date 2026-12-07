@@ -1,4 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { api } from '../services/api';
+import { BookingLink } from '../components/booking/BookingUI';
+import { useCalendarStatus } from '../components/booking/useCalendarStatus';
 import { useChai } from '../context/ChaiContext';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip } from 'recharts';
 import { PenTool, Mail, Plus, Send, CheckCircle2, ChevronRight, UserPlus, FileCheck, Users, LayoutTemplate } from 'lucide-react';
@@ -16,6 +19,17 @@ export const Dashboard: React.FC = () => {
     setNewCampaignOpen,
     setActiveNav
   } = useChai();
+
+  const { calendar } = useCalendarStatus();
+  const [pending, setPending] = useState<number | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    api.getPendingBookings(0, 1).then(result => {
+      if (current) setPending(result.total);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, []);
 
   // Metrics calculations
   const totalBlogs = blogs.length;
@@ -72,13 +86,27 @@ export const Dashboard: React.FC = () => {
           </button>
           <button
             onClick={() => setComposeOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary-app text-white text-xs font-bold hover:opacity-95 transition-all"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary-app text-action-app text-xs font-bold hover:opacity-95 transition-all"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Send Email</span>
           </button>
         </div>
       </div>
+
+      <section className="booking-ui booking-panel">
+        <div className="booking-section-header">
+          <div>
+            <h2>{pending === null ? 'Booking requests' : `${pending} pending booking ${pending === 1 ? 'request' : 'requests'}`}</h2>
+            <p>Review website requests and confirm sessions.</p>
+          </div>
+          <BookingLink to="/bookings" className="booking-button booking-primary">Review requests</BookingLink>
+        </div>
+        {calendar && (!calendar.connected || !calendar.availability_authorized) && <div className="booking-notice">
+          <p>{calendar.connected ? 'Google Calendar needs permission to check busy times.' : 'Google Calendar is disconnected.'}</p>
+          <BookingLink to="/bookings/calendar" className="booking-button">{calendar.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar'}</BookingLink>
+        </div>}
+      </section>
 
       {/* Metrics Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-4">

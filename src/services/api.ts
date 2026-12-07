@@ -265,6 +265,42 @@ const getApiErrorMessage = async (res: Response, fallback: string) => {
   return `${fallback} (${res.status})`;
 };
 
+export class CrmRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function bookingRequest(path: string, fallback: string, options: RequestInit = {}) {
+  const headers = getCrmHeaders();
+  const orgToken = localStorage.getItem("CHAIBYTES_CRM_ORG_TOKEN");
+  if (orgToken) headers["X-Org-Token"] = orgToken;
+  const res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
+  if (res.status === 401 && getCrmHeaders().Authorization === headers.Authorization) {
+    window.dispatchEvent(new Event("crm-session-expired"));
+  }
+  if (!res.ok) throw new CrmRequestError(await getApiErrorMessage(res, fallback), res.status);
+  return res;
+}
+
+async function superAdminRequest(path: string, fallback: string, options: RequestInit = {}) {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...options,
+    headers: { ...getCrmHeaders(), ...options.headers },
+  });
+  if (res.status === 401) window.dispatchEvent(new Event("crm-session-expired"));
+  if (!res.ok) throw new CrmRequestError(await getApiErrorMessage(res, fallback), res.status);
+  return res;
+}
+
+async function superAdminListRequest<T>(path: string, fallback: string) {
+  const res = await superAdminRequest(path, fallback);
+  return normalizeCrmList<T>(await res.json() as T[] | CrmListResponse<T>);
+}
+
 export interface ApiEmailTemplate {
   id: string; // uuid
   name: string;
@@ -321,12 +357,32 @@ export interface CrmLead {
   source: string;
   status: CrmLeadStatus;
   notes?: string;
+  requested_start_time?: string | null;
+  requested_end_time?: string | null;
+  requested_timezone?: string | null;
+  booking_hold_until?: string | null;
   created_at: string;
   updated_at?: string;
 }
 
+export interface BookingHours {
+  weekday: number;
+  start: string;
+  end: string;
+}
+
+export interface BookingSettings {
+  timezone: string;
+  slot_duration_minutes: number;
+  gap_minutes: number;
+  max_slots_per_day: number | null;
+  hold_minutes: number;
+  weekly_hours: BookingHours[];
+}
+
 export interface GoogleCalendarStatus {
   connected: boolean;
+  availability_authorized?: boolean;
   google_email?: string;
   calendar_id?: string;
   connected_at?: string;
@@ -350,8 +406,8 @@ export interface GoogleCalendarBooking {
 export interface GoogleUpcomingMeeting {
   event_id: string;
   title: string;
-  start: string;
-  end: string;
+  start: string | null;
+  end: string | null;
   meet_url?: string | null;
   html_link?: string | null;
   attendees: unknown[];
@@ -533,10 +589,57 @@ export interface CrmAuthResponse {
   [key: string]: any;
 }
 
+export interface SuperAdminOrganization {
+  id?: string | number;
+  organization_id?: string | number;
+  name?: string;
+  domain?: string;
+  slug?: string;
+  type?: string;
+  organization_type?: string;
+  created_at?: string;
+}
+
+export interface SuperAdminUser {
+  id?: string | number;
+  user_id?: string | number;
+  full_name?: string;
+  name?: string;
+  email?: string;
+  phone_number?: string;
+  organization_id?: string | number;
+  is_superadmin?: boolean;
+  is_super_admin?: boolean;
+}
+
+export interface SuperAdminAuditLog {
+  id?: string | number;
+  organization_id?: string | number;
+  actor_user_id?: string | number;
+  target_user_id?: string | number;
+  action?: string;
+  created_at?: string;
+  details?: string;
+  metadata?: Record<string, unknown>;
+}
+
 const normalizeList = <T,>(payload: T[] | CrmListResponse<T>): T[] => {
   return Array.isArray(payload) ? payload : payload.items;
 };
 
+const normalizeCrmList = <T,>(payload: T[] | CrmListResponse<T>): CrmListResponse<T> => {
+  return Array.isArray(payload) ? { items: payload, total: payload.length } : payload;
+};
+
+const isSuperAdminResponse = (payload: CrmAuthResponse) => {
+  const user = payload.user && typeof payload.user === "object" ? payload.user : {};
+  const flags = [payload.is_superadmin, payload.is_super_admin, user.is_superadmin, user.is_super_admin];
+  const explicitFlag = flags.find(value => typeof value === "boolean");
+  if (typeof explicitFlag === "boolean") return explicitFlag;
+  if (typeof payload.role === "string") return payload.role === "superadmin";
+  if (typeof user.role === "string") return user.role === "superadmin";
+  return undefined;
+};
 export const api = {
   crmTokenStorageKey: "CHAIBYTES_CRM_ACCESS_TOKEN",
   crmOrgTokenStorageKey: "CHAIBYTES_CRM_ORG_TOKEN",
@@ -555,10 +658,14 @@ export const api = {
     const orgToken = payload.org_token || payload.organization?.org_token;
     if (orgToken) {
       localStorage.setItem("CHAIBYTES_CRM_ORG_TOKEN", orgToken);
+    } else {
+      localStorage.removeItem("CHAIBYTES_CRM_ORG_TOKEN");
     }
     const orgIdentifier = payload.org_identifier || payload.org_id || payload.organization?.org_identifier || payload.organization?.org_id || payload.organization?.id || payload.organization?.slug;
     if (orgIdentifier) {
       localStorage.setItem("CHAIBYTES_CRM_ORG_IDENTIFIER", orgIdentifier);
+    } else {
+      localStorage.removeItem("CHAIBYTES_CRM_ORG_IDENTIFIER");
     }
     localStorage.setItem("CHAIBYTES_CRM_ORG_DATA", JSON.stringify({
       ...payload.organization,
@@ -588,6 +695,7 @@ export const api = {
     localStorage.removeItem("CHAIBYTES_CRM_ORG_TOKEN");
     localStorage.removeItem("CHAIBYTES_CRM_ORG_IDENTIFIER");
     localStorage.removeItem("CHAIBYTES_CRM_ORG_DATA");
+    localStorage.removeItem("CHAIBYTES_CRM_SUPERADMIN");
   },
 
   async registerCrm(payload: CrmSignupPayload): Promise<CrmAuthResponse> {
@@ -601,6 +709,9 @@ export const api = {
     const token = data.access_token || data.token;
     if (token) this.setCrmAccessToken(token);
     this.setCrmOrgData(data);
+    const superAdminStatus = isSuperAdminResponse(data);
+    if (superAdminStatus === undefined) localStorage.removeItem("CHAIBYTES_CRM_SUPERADMIN");
+    else localStorage.setItem("CHAIBYTES_CRM_SUPERADMIN", String(superAdminStatus));
     return data;
   },
 
@@ -615,16 +726,67 @@ export const api = {
     const token = payload.access_token || payload.token;
     if (token) this.setCrmAccessToken(token);
     this.setCrmOrgData(payload);
+    const superAdminStatus = isSuperAdminResponse(payload);
+    if (superAdminStatus === undefined) localStorage.removeItem("CHAIBYTES_CRM_SUPERADMIN");
+    else localStorage.setItem("CHAIBYTES_CRM_SUPERADMIN", String(superAdminStatus));
     return payload;
   },
 
-  async createCrmLead(lead: Omit<CrmLead, "id" | "created_at" | "updated_at">): Promise<CrmLead> {
-    const res = await fetch(getCrmUrl("/crm/leads"), {
+  getSuperAdminStatus(): boolean | null {
+    const status = localStorage.getItem("CHAIBYTES_CRM_SUPERADMIN");
+    if (status === "true") return true;
+    if (status === "false") return false;
+    return null;
+  },
+
+  async getSuperAdminOrganizations(limit = 100, offset = 0) {
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    return superAdminListRequest<SuperAdminOrganization>(
+      `/superadmin/organizations?${query.toString()}`,
+      "Could not load organizations",
+    );
+  },
+
+  async getSuperAdminUsers(organizationId: string | number, limit = 100, offset = 0) {
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    return superAdminListRequest<SuperAdminUser>(
+      `/superadmin/organizations/${encodeURIComponent(organizationId)}/users?${query.toString()}`,
+      "Could not load organization users",
+    );
+  },
+
+  async requestSuperAdminPasswordReset(userId: string | number) {
+    await superAdminRequest(
+      `/superadmin/users/${encodeURIComponent(userId)}/password-reset`,
+      "Could not send password reset email",
+      { method: "POST" },
+    );
+  },
+
+  async getSuperAdminAuditLogs(organizationId?: string | number, limit = 100, offset = 0) {
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (organizationId !== undefined) query.set("organization_id", String(organizationId));
+    return superAdminListRequest<SuperAdminAuditLog>(
+      `/superadmin/audit-logs?${query.toString()}`,
+      "Could not load audit activity",
+    );
+  },
+
+  async confirmPasswordReset(token: string, newPassword: string) {
+    const res = await fetch(`${BASE_URL}/auth/password-reset/confirm`, {
       method: "POST",
-      headers: getCrmHeaders(),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, new_password: newPassword }),
+    });
+    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Could not reset password"));
+    return res;
+  },
+
+  async createCrmLead(lead: Omit<CrmLead, "id" | "created_at" | "updated_at">): Promise<CrmLead> {
+    const res = await bookingRequest("/crm/leads", "Could not create lead", {
+      method: "POST",
       body: JSON.stringify(lead),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to create lead"));
     return res.json();
   },
 
@@ -669,101 +831,96 @@ export const api = {
     if (filters.source) params.set("source", filters.source);
     if (filters.limit) params.set("limit", String(filters.limit));
     if (filters.offset !== undefined) params.set("offset", String(filters.offset));
-    const query = params.toString() ? `?${params.toString()}` : "";
-    const res = await fetch(getCrmUrl(`/crm/leads${query}`), { headers: getCrmHeaders() });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to fetch leads"));
+    const res = await bookingRequest(`/crm/leads?${params}`, "Could not load leads");
     return normalizeList(await res.json());
   },
 
+  async getPendingBookings(offset: number, limit = 50): Promise<{ items: CrmLead[]; total: number }> {
+    const res = await bookingRequest(`/crm/leads?pending_booking=true&limit=${limit}&offset=${offset}`, "Could not load booking requests");
+    return res.json();
+  },
+
+  async getBookingSettings(): Promise<BookingSettings | null> {
+    const res = await bookingRequest("/crm/booking-settings", "Could not load weekly hours");
+    return res.json();
+  },
+
+  async saveBookingSettings(settings: BookingSettings): Promise<BookingSettings> {
+    const res = await bookingRequest("/crm/booking-settings", "Could not save weekly hours", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    });
+    return res.json();
+  },
+
   async getCrmLead(id: string): Promise<CrmLead> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}`), { headers: getCrmHeaders() });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to fetch lead"));
+    const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}`, "Could not load lead");
     return res.json();
   },
 
   async updateCrmLead(id: string, updates: Partial<Pick<CrmLead, "status" | "notes" | "name" | "email" | "phone" | "source">>): Promise<CrmLead> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}`), {
+    const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}`, "Could not update lead", {
       method: "PUT",
-      headers: getCrmHeaders(),
       body: JSON.stringify(updates),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to update lead"));
     return res.json();
   },
 
   async getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
-    const res = await fetch(getCrmUrl("/google/status"), { headers: getCrmHeaders() });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to fetch Google Calendar status"));
+    const res = await bookingRequest("/google/status", "Could not load Google Calendar status");
     return res.json();
   },
 
   async getGoogleCalendarAuthorizationUrl(): Promise<string> {
-    const res = await fetch(getCrmUrl("/google/connect"), { headers: getCrmHeaders() });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to start Google connection"));
-    const payload = await res.json() as { authorization_url?: string };
-    if (!payload.authorization_url) throw new Error("Google did not return an authorization URL");
+    const res = await bookingRequest("/google/connect", "Could not start Google connection");
+    const payload: { authorization_url?: string } = await res.json();
+    if (!payload.authorization_url) throw new Error("Google did not return an authorization URL.");
     return payload.authorization_url;
   },
 
-  async connectGoogleCalendar(): Promise<void> {
-    const authorizationUrl = await this.getGoogleCalendarAuthorizationUrl();
-    window.location.assign(authorizationUrl);
-  },
-
   async disconnectGoogleCalendar(): Promise<void> {
-    const res = await fetch(getCrmUrl("/google"), {
-      method: "DELETE",
-      headers: getCrmHeaders(),
-    });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to disconnect Google Calendar"));
+    await bookingRequest("/google", "Could not disconnect Google Calendar", { method: "DELETE" });
   },
 
   async getGoogleUpcomingMeetings(filters: { days?: number; limit?: number } = {}): Promise<GoogleUpcomingMeetingsResponse> {
-    const params = new URLSearchParams();
-    params.set("days", String(filters.days ?? 7));
-    params.set("limit", String(filters.limit ?? 50));
-    const res = await fetch(getCrmUrl(`/google/upcoming?${params.toString()}`), {
-      headers: getCrmHeaders(),
+    const params = new URLSearchParams({
+      days: String(filters.days ?? 7),
+      limit: String(filters.limit ?? 50),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to fetch upcoming Google meetings"));
+    const res = await bookingRequest(`/google/upcoming?${params}`, "Could not load upcoming events");
     return res.json();
   },
 
   async getCrmLeadBooking(id: string): Promise<GoogleCalendarBooking | null> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}/booking`), {
-      headers: getCrmHeaders(),
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to fetch lead booking"));
-    return res.json();
+    try {
+      const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}/booking`, "Could not load booking");
+      return await res.json();
+    } catch (error) {
+      if (error instanceof CrmRequestError && error.status === 404) return null;
+      throw error;
+    }
   },
 
-  async bookCrmLead(id: string, payload: CreateGoogleCalendarBookingPayload): Promise<GoogleCalendarBooking> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}/book`), {
+  async bookCrmLead(id: string, payload?: CreateGoogleCalendarBookingPayload): Promise<GoogleCalendarBooking> {
+    const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}/book`, "Could not confirm booking", {
       method: "POST",
-      headers: getCrmHeaders(),
-      body: JSON.stringify(payload),
+      body: payload ? JSON.stringify(payload) : undefined,
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to book lead"));
     return res.json();
   },
 
   async rescheduleCrmLeadBooking(id: string, payload: CreateGoogleCalendarBookingPayload): Promise<GoogleCalendarBooking> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}/booking`), {
+    const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}/booking`, "Could not reschedule booking", {
       method: "PATCH",
-      headers: getCrmHeaders(),
       body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to reschedule booking"));
     return res.json();
   },
 
   async cancelCrmLeadBooking(id: string): Promise<void> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}/booking`), {
+    await bookingRequest(`/crm/leads/${encodeURIComponent(id)}/booking`, "Could not cancel booking", {
       method: "DELETE",
-      headers: getCrmHeaders(),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to cancel booking"));
   },
 
   async triggerCrmLeadAutomations(id: string, trigger = "new_lead"): Promise<{ message: string }> {

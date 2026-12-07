@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useChai } from '../context/ChaiContext';
-import { Search, PenTool, Mail, FileText, Settings, Moon, Sun, ArrowRight, X } from 'lucide-react';
+import { Search, CalendarDays, PenTool, Mail, FileText, Settings, Moon, Sun, ArrowRight, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export const CommandPalette: React.FC = () => {
@@ -48,6 +48,7 @@ export const CommandPalette: React.FC = () => {
     { id: 'nav-blogs', label: 'Go to Content', category: 'Navigation', icon: PenTool, action: () => setActiveNav('Blogs') },
     { id: 'nav-newsletter', label: 'Go to Subscribers', category: 'Navigation', icon: Mail, action: () => setActiveNav('Subscribers') },
     { id: 'nav-leads', label: 'Go to Leads', category: 'Navigation', icon: FileText, action: () => setActiveNav('Contact Leads') },
+    { id: 'nav-bookings', label: 'Go to Bookings', category: 'Navigation', icon: CalendarDays, action: () => setActiveNav('Bookings') },
     { id: 'nav-clients', label: 'Go to Clients', category: 'Navigation', icon: FileText, action: () => setActiveNav('Clients') },
     { id: 'nav-settings', label: 'Go to Settings', category: 'Navigation', icon: Settings, action: () => setActiveNav('Settings') },
     { id: 'act-new-blog', label: 'Create Content Draft', category: 'Actions', icon: PenTool, action: () => setNewBlogOpen(true) },
@@ -75,6 +76,7 @@ export const CommandPalette: React.FC = () => {
   }, [filteredItems.length, selectedIndex]);
 
   const handleKeyDownList = (e: React.KeyboardEvent) => {
+    if (!filteredItems.length) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSelectedIndex(prev => (prev + 1) % filteredItems.length);

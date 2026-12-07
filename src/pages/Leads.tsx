@@ -1,4 +1,4 @@
-import React, { useEffect, useEffectEvent, useMemo, useState } from 'react';
+import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,15 +7,12 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
-  ExternalLink,
-  Loader2,
   Mail,
   Phone,
   Plus,
   RefreshCcw,
   Search,
   Send,
-  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -37,10 +34,12 @@ import type {
   CrmEmailTemplate,
   CrmLead,
   CrmLeadStatus,
-  GoogleCalendarBooking,
-  GoogleUpcomingMeetingsResponse,
 } from '../services/api';
 import { useChai } from '../context/ChaiContext';
+import { BookingError, BookingLink, BookingSkeleton } from '../components/booking/BookingUI';
+import { LeadBooking } from '../components/booking/LeadBooking';
+import { useCalendarStatus } from '../components/booking/useCalendarStatus';
+import { useActiveHold } from '../components/booking/useActiveHold';
 
 const statuses: CrmLeadStatus[] = ['new', 'contacted', 'booked', 'closed', 'lost'];
 
@@ -63,17 +62,6 @@ const focusRing =
 const controlCls =
   'w-full rounded-lg border border-border-app bg-surface-app px-3 py-2.5 text-sm text-text-primary shadow-sm outline-none transition placeholder:text-text-secondary/60 focus:border-primary-app focus:ring-2 focus:ring-primary-app/20';
 
-const getBrowserTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
-
-const toLocalIsoWithOffset = (value: Date) => {
-  const pad = (input: number) => String(input).padStart(2, '0');
-  const offset = -value.getTimezoneOffset();
-  const sign = offset >= 0 ? '+' : '-';
-  const absOffset = Math.abs(offset);
-
-  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}T${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}${sign}${pad(Math.floor(absOffset / 60))}:${pad(absOffset % 60)}`;
-};
-
 export const Leads: React.FC = () => {
   const { addToast } = useChai();
   const [leads, setLeads] = useState<CrmLead[]>([]);
@@ -89,18 +77,9 @@ export const Leads: React.FC = () => {
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [loading, setLoading] = useState(true);
-  const [booking, setBooking] = useState<GoogleCalendarBooking | null>(null);
-  const [upcomingMeetings, setUpcomingMeetings] = useState<GoogleUpcomingMeetingsResponse | null>(null);
-  const [upcomingLoading, setUpcomingLoading] = useState(false);
-  const [scheduleOpen, setScheduleOpen] = useState(false);
-  const [bookingSaving, setBookingSaving] = useState(false);
-  const [schedule, setSchedule] = useState({
-    date: '',
-    startTime: '',
-    endTime: '',
-    title: '',
-    description: '',
-  });
+  const [detailError, setDetailError] = useState('');
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const detailSequence = useRef(0);
   const [form, setForm] = useState({
     name: '',
     email: '',
@@ -160,9 +139,6 @@ export const Leads: React.FC = () => {
         offset,
       });
       setLeads(rows);
-      if (selectedLead) {
-        setSelectedLead(rows.find(item => item.id === selectedLead.id) || null);
-      }
     } catch (error) {
       addToast(error instanceof Error ? error.message : 'Failed to load leads', 'error');
     } finally {
@@ -188,9 +164,6 @@ export const Leads: React.FC = () => {
         .then(rows => {
           if (cancelled) return;
           setLeads(rows);
-          setSelectedLead(current =>
-            current ? rows.find(item => item.id === current.id) || null : null,
-          );
         })
         .catch(handleLoadError)
         .finally(() => {
@@ -208,37 +181,14 @@ export const Leads: React.FC = () => {
     api.getCrmTemplates(false).then(setTemplates).catch(() => setTemplates([]));
   }, []);
 
-  const loadUpcomingMeetings = async () => {
-    setUpcomingLoading(true);
-    try {
-      setUpcomingMeetings(await api.getGoogleUpcomingMeetings({ days: 7, limit: 50 }));
-    } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to load upcoming meetings', 'error');
-    } finally {
-      setUpcomingLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadUpcomingMeetings();
-  }, []);
-
-  // Escape closes the top-most layer: schedule dialog, then new-lead dialog, then drawer
-  useEffect(() => {
-    if (!scheduleOpen && !isNewLeadOpen && !drawerOpen) return;
+    if (!isNewLeadOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (scheduleOpen) {
-        if (!bookingSaving) setScheduleOpen(false);
-      } else if (isNewLeadOpen) {
-        setNewLeadOpen(false);
-      } else {
-        setDrawerOpen(false);
-      }
+      if (event.key === 'Escape') setNewLeadOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [scheduleOpen, isNewLeadOpen, drawerOpen, bookingSaving]);
+  }, [isNewLeadOpen]);
 
   const handleCreateLead = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -258,109 +208,38 @@ export const Leads: React.FC = () => {
     try {
       const updated = await api.updateCrmLead(lead.id, updates);
       setLeads(prev => prev.map(item => (item.id === updated.id ? updated : item)));
-      if (selectedLead?.id === updated.id) setSelectedLead(updated);
+      setSelectedLead(current => current?.id === updated.id ? updated : current);
       addToast('Lead updated', 'success');
     } catch (error) {
       addToast(error instanceof Error ? error.message : 'Failed to update lead', 'error');
     }
   };
 
+  const applyLead = (updated: CrmLead) => {
+    setLeads(current => current.map(lead => lead.id === updated.id ? updated : lead));
+    setSelectedLead(current => current?.id === updated.id ? updated : current);
+  };
+
   const inspectLead = async (lead: CrmLead) => {
+    const sequence = ++detailSequence.current;
     setSelectedLead(lead);
     setDrawerOpen(true);
     setEmailMessages([]);
-    setBooking(null);
+    setSelectedTemplateId('');
+    setDetailError('');
     setDetailLoading(true);
+    api.getCrmEmailMessages({ lead_id: lead.id, status: 'sent', limit: 100, offset: 0 })
+      .then(messages => {
+        if (detailSequence.current === sequence) setEmailMessages(messages);
+      })
+      .catch(() => {});
     try {
-      const [detail, messages, existingBooking] = await Promise.all([
-        api.getCrmLead(lead.id),
-        api.getCrmEmailMessages({ lead_id: lead.id, status: 'sent', limit: 100, offset: 0 }),
-        api.getCrmLeadBooking(lead.id),
-      ]);
-      setSelectedLead(detail);
-      setEmailMessages(messages);
-      setBooking(existingBooking);
+      const detail = await api.getCrmLead(lead.id);
+      if (detailSequence.current === sequence) setSelectedLead(detail);
     } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to load lead details', 'error');
+      if (detailSequence.current === sequence) setDetailError(error instanceof Error ? error.message : 'Could not load this lead.');
     } finally {
-      setDetailLoading(false);
-    }
-  };
-
-  const openSchedule = (lead: CrmLead, existingBooking?: GoogleCalendarBooking | null) => {
-    setSelectedLead(lead);
-    const activeBooking =
-      existingBooking !== undefined
-        ? existingBooking
-        : selectedLead?.id === lead.id
-          ? booking
-          : null;
-    const start = activeBooking ? new Date(activeBooking.start_time) : new Date(Date.now() + 60 * 60 * 1000);
-    if (!activeBooking) start.setMinutes(0, 0, 0);
-    const end = activeBooking ? new Date(activeBooking.end_time) : new Date(start.getTime() + 30 * 60 * 1000);
-    const formatDate = (value: Date) => value.toLocaleDateString('en-CA');
-    const formatTime = (value: Date) => value.toTimeString().slice(0, 5);
-    setSchedule({
-      date: formatDate(start),
-      startTime: formatTime(start),
-      endTime: formatTime(end),
-      title: `Meeting with ${lead.name}`,
-      description: activeBooking ? 'Rescheduled from admin panel' : '',
-    });
-    setScheduleOpen(true);
-  };
-
-  const bookLead = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!selectedLead) return;
-
-    const start = new Date(`${schedule.date}T${schedule.startTime}`);
-    const end = new Date(`${schedule.date}T${schedule.endTime}`);
-
-    if (Number.isNaN(start.valueOf()) || Number.isNaN(end.valueOf()) || end <= start) {
-      addToast('Choose an end time after the start time.', 'error');
-      return;
-    }
-
-    setBookingSaving(true);
-    try {
-      const payload = {
-        start_time: toLocalIsoWithOffset(start),
-        end_time: toLocalIsoWithOffset(end),
-        timezone: getBrowserTimezone(),
-        title: schedule.title || undefined,
-        description: schedule.description || undefined,
-      };
-      const isRescheduling = Boolean(booking?.lead_id === selectedLead.id);
-      const savedBooking = isRescheduling
-        ? await api.rescheduleCrmLeadBooking(selectedLead.id, payload)
-        : await api.bookCrmLead(selectedLead.id, payload);
-
-      const bookedLead = { ...selectedLead, status: 'booked' as CrmLeadStatus };
-      setBooking(savedBooking);
-      setSelectedLead(bookedLead);
-      setLeads(current => current.map(lead => (lead.id === bookedLead.id ? bookedLead : lead)));
-      setScheduleOpen(false);
-      loadUpcomingMeetings();
-      addToast(isRescheduling ? 'Meeting rescheduled in Google Calendar.' : 'Meeting booked and Google invitation sent.', 'success');
-    } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to save booking', 'error');
-    } finally {
-      setBookingSaving(false);
-    }
-  };
-
-  const cancelBooking = async () => {
-    if (!selectedLead || !booking) return;
-    if (!window.confirm('Cancel this booking and remove the Google Calendar event?')) return;
-
-    try {
-      await api.cancelCrmLeadBooking(selectedLead.id);
-      setBooking(null);
-      loadUpcomingMeetings();
-      addToast('Booking cancelled and Google Calendar event removed.', 'info');
-    } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to cancel booking', 'error');
+      if (detailSequence.current === sequence) setDetailLoading(false);
     }
   };
 
@@ -394,7 +273,7 @@ export const Leads: React.FC = () => {
   const moveLead = (lead: CrmLead, direction: -1 | 1) => {
     const index = statuses.indexOf(lead.status);
     const next = statuses[index + direction];
-    if (next) updateLead(lead, { status: next });
+    if (next && next !== 'booked' && lead.status !== 'booked') updateLead(lead, { status: next });
   };
 
   const clearFilters = () => {
@@ -411,7 +290,7 @@ export const Leads: React.FC = () => {
         <div>
           <h1 className="font-heading text-2xl font-bold tracking-tight text-text-primary">Leads</h1>
           <p className="mt-1.5 max-w-xl text-sm leading-6 text-text-secondary">
-            Track new inquiries, move them through your pipeline, and book meetings.
+            Review inquiries, follow up with leads, and manage their bookings.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -428,66 +307,20 @@ export const Leads: React.FC = () => {
         </div>
       </header>
 
+      <section className="booking-ui booking-panel">
+        <div className="booking-section-header">
+          <div><h2>Website booking requests</h2><p>Review held times and send Google Meet invitations.</p></div>
+          <BookingLink to="/bookings" className="booking-button">Open requests</BookingLink>
+        </div>
+      </section>
+
       {/* Stats */}
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border-app bg-border-app shadow-sm sm:grid-cols-4">
-        <Stat label="Total leads" value={String(leads.length)} />
+        <Stat label="Leads on this page" value={String(leads.length)} />
         <Stat label="Active" value={String(activeLeads)} />
         <Stat label="Booked" value={String(bookedLeads)} />
         <Stat label="Booking rate" value={`${conversionRate}%`} />
       </dl>
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.4fr_0.9fr]">
-        <Card>
-          <CardHeader
-            icon={<BarChart3 className="h-4 w-4" />}
-            title="Lead analytics"
-            description="Pipeline health by stage and lead source"
-          />
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[0.9fr_1.1fr]">
-            <div className="h-56">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={statusChartData}
-                    dataKey="value"
-                    nameKey="name"
-                    innerRadius={54}
-                    outerRadius={82}
-                    paddingAngle={3}
-                  >
-                    {statusChartData.map(entry => (
-                      <Cell key={entry.status} fill={entry.fill} />
-                    ))}
-                  </Pie>
-                  <Tooltip content={<ChartTooltip />} />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="h-56">
-              {sourceChartData.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={sourceChartData} margin={{ top: 8, right: 8, left: -22, bottom: 0 }}>
-                    <CartesianGrid stroke="var(--border-app)" vertical={false} />
-                    <XAxis dataKey="source" tickLine={false} axisLine={false} fontSize={10} stroke="var(--text-secondary)" />
-                    <YAxis allowDecimals={false} tickLine={false} axisLine={false} fontSize={10} stroke="var(--text-secondary)" />
-                    <Tooltip content={<ChartTooltip />} />
-                    <Bar dataKey="leads" fill="var(--primary-app)" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <EmptyPanel>No source data yet.</EmptyPanel>
-              )}
-            </div>
-          </div>
-        </Card>
-
-        <UpcomingMeetingsCard
-          loading={upcomingLoading}
-          days={upcomingMeetings?.days || 7}
-          meetings={upcomingMeetings?.meetings || []}
-          onRefresh={loadUpcomingMeetings}
-        />
-      </div>
 
       {/* Filters */}
       <div className="space-y-2">
@@ -598,7 +431,7 @@ export const Leads: React.FC = () => {
                       onOpen={() => inspectLead(lead)}
                       onPrevious={() => moveLead(lead, -1)}
                       onNext={() => moveLead(lead, 1)}
-                      onSchedule={() => openSchedule(lead)}
+                      onSchedule={() => inspectLead(lead)}
                     />
                   ))
                 )}
@@ -640,8 +473,13 @@ export const Leads: React.FC = () => {
       {/* Lead drawer */}
       {drawerOpen && selectedLead && (
         <LeadInspector
+          key={selectedLead.id}
+          detailError={detailError}
+          onRetry={() => void inspectLead(selectedLead)}
+          onLeadChange={applyLead}
+          bookingBusy={bookingBusy}
+          onBookingBusyChange={setBookingBusy}
           selectedLead={selectedLead}
-          booking={booking}
           templates={templates}
           selectedTemplateId={selectedTemplateId}
           setSelectedTemplateId={setSelectedTemplateId}
@@ -651,8 +489,6 @@ export const Leads: React.FC = () => {
           onStatusChange={status => updateLead(selectedLead, { status })}
           onNotesChange={notes => setSelectedLead({ ...selectedLead, notes })}
           onNotesBlur={() => updateLead(selectedLead, { notes: selectedLead.notes || '' })}
-          onSchedule={() => openSchedule(selectedLead, booking)}
-          onCancelBooking={cancelBooking}
           onSendTemplate={sendTemplate}
           onRetrigger={retriggerAutomations}
         />
@@ -727,94 +563,55 @@ export const Leads: React.FC = () => {
         </ModalShell>
       )}
 
-      {/* Schedule meeting */}
-      {scheduleOpen && selectedLead && (
-        <ModalShell
-          title={booking?.lead_id === selectedLead.id ? 'Reschedule Google Meet' : 'Schedule Google Meet'}
-          onClose={() => !bookingSaving && setScheduleOpen(false)}
-        >
-          <form onSubmit={bookLead} className="space-y-5">
-            <ModalHeader
-              icon={<CalendarDays className="h-5 w-5" />}
-              title={booking?.lead_id === selectedLead.id ? 'Reschedule Google Meet' : 'Schedule Google Meet'}
-              subtitle={`Google will email an invitation to ${selectedLead.email}.`}
-              onClose={() => !bookingSaving && setScheduleOpen(false)}
-            />
-
-            <div className="flex items-center gap-3 rounded-lg border border-border-app bg-hover-app/20 p-3">
-              <Avatar name={selectedLead.name} />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-text-primary">{selectedLead.name}</p>
-                <p className="truncate text-xs text-text-secondary">{selectedLead.email}</p>
-              </div>
+      <details className="rounded-xl border border-border-app bg-surface-app p-4">
+        <summary className="cursor-pointer text-sm font-semibold">Pipeline analytics for this page</summary>
+        <div className="mt-3">
+        <Card>
+          <CardHeader
+            icon={<BarChart3 className="h-4 w-4" />}
+            title="Lead analytics"
+            description="Pipeline health by stage and lead source"
+          />
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[0.9fr_1.1fr]">
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={statusChartData}
+                    dataKey="value"
+                    nameKey="name"
+                    innerRadius={54}
+                    outerRadius={82}
+                    paddingAngle={3}
+                  >
+                    {statusChartData.map(entry => (
+                      <Cell key={entry.status} fill={entry.fill} />
+                    ))}
+                  </Pie>
+                  <Tooltip content={<ChartTooltip />} />
+                </PieChart>
+              </ResponsiveContainer>
             </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <Field label="Date" required>
-                <input
-                  required
-                  type="date"
-                  value={schedule.date}
-                  onChange={event => setSchedule({ ...schedule, date: event.target.value })}
-                  className={controlCls}
-                />
-              </Field>
-              <Field label="Start time" required>
-                <input
-                  required
-                  type="time"
-                  value={schedule.startTime}
-                  onChange={event => setSchedule({ ...schedule, startTime: event.target.value })}
-                  className={controlCls}
-                />
-              </Field>
-              <Field label="End time" required>
-                <input
-                  required
-                  type="time"
-                  value={schedule.endTime}
-                  onChange={event => setSchedule({ ...schedule, endTime: event.target.value })}
-                  className={controlCls}
-                />
-              </Field>
+            <div className="h-56">
+              {sourceChartData.length ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={sourceChartData} margin={{ top: 8, right: 8, left: -22, bottom: 0 }}>
+                    <CartesianGrid stroke="var(--border-app)" vertical={false} />
+                    <XAxis dataKey="source" tickLine={false} axisLine={false} fontSize={10} stroke="var(--text-secondary)" />
+                    <YAxis allowDecimals={false} tickLine={false} axisLine={false} fontSize={10} stroke="var(--text-secondary)" />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Bar dataKey="leads" fill="var(--primary-app)" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <EmptyPanel>No source data yet.</EmptyPanel>
+              )}
             </div>
+          </div>
+        </Card>
 
-            <Field label="Title">
-              <input
-                value={schedule.title}
-                onChange={event => setSchedule({ ...schedule, title: event.target.value })}
-                className={controlCls}
-              />
-            </Field>
-
-            <Field label="Description">
-              <textarea
-                rows={3}
-                value={schedule.description}
-                placeholder="Add an agenda or details for the invite"
-                onChange={event => setSchedule({ ...schedule, description: event.target.value })}
-                className={`${controlCls} resize-none`}
-              />
-            </Field>
-
-            <div className="flex justify-end gap-2 border-t border-border-app pt-4">
-              <SecondaryButton type="button" disabled={bookingSaving} onClick={() => setScheduleOpen(false)}>
-                Cancel
-              </SecondaryButton>
-              <PrimaryButton type="submit" disabled={bookingSaving}>
-                {bookingSaving && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />}
-                {bookingSaving
-                  ? booking?.lead_id === selectedLead.id
-                    ? 'Rescheduling…'
-                    : 'Booking…'
-                  : booking?.lead_id === selectedLead.id
-                    ? 'Reschedule'
-                    : 'Book and invite'}
-              </PrimaryButton>
-            </div>
-          </form>
-        </ModalShell>
-      )}
+        </div>
+      </details>
     </div>
   );
 };
@@ -839,6 +636,7 @@ const LeadCard = ({
   onSchedule: () => void;
 }) => {
   const index = statuses.indexOf(status);
+  const held = useActiveHold(lead);
 
   return (
     <article
@@ -865,13 +663,13 @@ const LeadCard = ({
       <div className="flex items-center justify-between border-t border-border-app px-3 py-1.5">
         <span className="text-xs text-text-secondary">{new Date(lead.created_at).toLocaleDateString()}</span>
         <div className="flex items-center">
-          {index > 0 && (
+          {index > 0 && statuses[index - 1] !== 'booked' && status !== 'booked' && !held && (
             <IconButton label="Move to previous stage" onClick={onPrevious}>
               <ArrowLeft className="h-4 w-4" />
             </IconButton>
           )}
-          {status === 'contacted' ? (
-            <IconButton label="Schedule meeting" onClick={onSchedule} accent>
+          {held || status === 'contacted' || status === 'booked' ? (
+            <IconButton label={held ? "Review booking request" : "Open booking details"} onClick={onSchedule} accent>
               <CalendarDays className="h-4 w-4" />
             </IconButton>
           ) : (
@@ -891,7 +689,6 @@ const LeadCard = ({
 
 const LeadInspector = ({
   selectedLead,
-  booking,
   templates,
   selectedTemplateId,
   setSelectedTemplateId,
@@ -901,13 +698,15 @@ const LeadInspector = ({
   onStatusChange,
   onNotesChange,
   onNotesBlur,
-  onSchedule,
-  onCancelBooking,
+  detailError,
+  onRetry,
+  onLeadChange,
+  bookingBusy,
+  onBookingBusyChange,
   onSendTemplate,
   onRetrigger,
 }: {
   selectedLead: CrmLead;
-  booking: GoogleCalendarBooking | null;
   templates: CrmEmailTemplate[];
   selectedTemplateId: string;
   setSelectedTemplateId: (value: string) => void;
@@ -917,17 +716,33 @@ const LeadInspector = ({
   onStatusChange: (status: CrmLeadStatus) => void;
   onNotesChange: (notes: string) => void;
   onNotesBlur: () => void;
-  onSchedule: () => void;
-  onCancelBooking: () => void;
+  detailError: string;
+  onRetry: () => void;
+  onLeadChange: (lead: CrmLead) => void;
+  bookingBusy: boolean;
+  onBookingBusyChange: (busy: boolean) => void;
   onSendTemplate: () => void;
   onRetrigger: () => void;
 }) => {
-  const canSchedule = selectedLead.status !== 'closed' && selectedLead.status !== 'lost';
+  const calendar = useCalendarStatus();
+  const held = useActiveHold(selectedLead);
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const node = dialog.current;
+    const trigger = document.activeElement;
+    node?.showModal();
+    return () => {
+      node?.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    };
+  }, []);
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end" role="dialog" aria-modal="true" aria-label={`${selectedLead.name} profile`}>
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px]" onClick={onClose} />
-      <aside className="relative flex h-full w-full max-w-md flex-col border-l border-border-app bg-surface-app shadow-2xl">
+    <dialog ref={dialog} aria-label={`${selectedLead.name} profile`}
+      onCancel={event => { event.preventDefault(); if (!bookingBusy) onClose(); }}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-lg border-l border-border-app bg-surface-app text-text-primary backdrop:bg-black/55">
+      <aside className="flex h-full flex-col">
         <div className="flex items-start justify-between gap-3 border-b border-border-app px-6 py-5">
           <div className="flex min-w-0 items-center gap-3">
             <Avatar name={selectedLead.name} large />
@@ -938,7 +753,7 @@ const LeadInspector = ({
               </p>
             </div>
           </div>
-          <IconButton label="Close lead profile" onClick={onClose}>
+          <IconButton label="Close lead profile" onClick={() => { if (!bookingBusy) onClose(); }}>
             <X className="h-4 w-4" />
           </IconButton>
         </div>
@@ -950,20 +765,30 @@ const LeadInspector = ({
             <ContactRow icon={<Clock3 />} value={`Added ${new Date(selectedLead.created_at).toLocaleString()}`} />
           </ul>
 
+          <div className="booking-ui space-y-3">
+            {detailError ? <BookingError retry={onRetry}>{detailError}</BookingError>
+              : detailLoading ? <BookingSkeleton label="Loading lead details" />
+              : <>
+                {calendar.error && <BookingError retry={calendar.retry}>{calendar.error}</BookingError>}
+                <LeadBooking lead={selectedLead} calendar={calendar.calendar} onLeadChange={onLeadChange} onBusyChange={onBookingBusyChange} />
+              </>}
+          </div>
+
           <Field label="Status">
-            <Select
-              label="Lead status"
-              value={selectedLead.status}
-              onChange={value => onStatusChange(value as CrmLeadStatus)}
-              options={statuses
-                .filter(status => status !== 'booked' || selectedLead.status === 'booked')
-                .map(status => ({ value: status, label: statusMeta[status].label }))}
-            />
+            {bookingBusy || selectedLead.status === 'booked' || held
+              ? <span className="block text-sm text-text-secondary">{statusMeta[selectedLead.status].label}</span>
+              : <Select
+                label="Lead status"
+                value={selectedLead.status}
+                onChange={value => onStatusChange(value as CrmLeadStatus)}
+                options={statuses.filter(status => status !== 'booked')
+                  .map(status => ({ value: status, label: statusMeta[status].label }))}
+              />}
           </Field>
 
           <Field label="Notes" hint="Saved when you click away.">
             <textarea
-              rows={5}
+              rows={4}
               value={selectedLead.notes || ''}
               onChange={event => onNotesChange(event.target.value)}
               onBlur={onNotesBlur}
@@ -971,56 +796,6 @@ const LeadInspector = ({
               className={`${controlCls} resize-none`}
             />
           </Field>
-
-          <Section title="Meeting" description="Google Calendar and Meet">
-            {booking ? (
-              <div className="rounded-lg border border-border-app bg-hover-app/20 p-3.5">
-                <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-500">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Booked for {new Date(booking.start_time).toLocaleString()}
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <a
-                    href={booking.meet_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={`inline-flex items-center gap-1.5 rounded-lg bg-primary-app px-3.5 py-2 text-sm font-medium text-white shadow-sm hover:opacity-90 dark:text-black ${focusRing}`}
-                  >
-                    <CalendarDays className="h-4 w-4" />
-                    Join Google Meet
-                  </a>
-                  {booking.calendar_html_link && (
-                    <a
-                      href={booking.calendar_html_link}
-                      target="_blank"
-                      rel="noreferrer"
-                      className={`inline-flex items-center gap-1.5 rounded-lg border border-border-app px-3.5 py-2 text-sm font-medium text-text-primary hover:bg-hover-app ${focusRing}`}
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                      Open in Calendar
-                    </a>
-                  )}
-                  <SecondaryButton onClick={onSchedule}>
-                    <RefreshCcw className="h-4 w-4" />
-                    Reschedule
-                  </SecondaryButton>
-                  <DangerButton onClick={onCancelBooking}>
-                    <Trash2 className="h-4 w-4" />
-                    Cancel
-                  </DangerButton>
-                </div>
-              </div>
-            ) : canSchedule ? (
-              <PrimaryButton onClick={onSchedule} className="w-full">
-                <CalendarDays className="h-4 w-4" />
-                Schedule Google Meet
-              </PrimaryButton>
-            ) : (
-              <p className="rounded-lg border border-dashed border-border-app p-3 text-center text-xs text-text-secondary">
-                Closed and lost leads can't be scheduled. Change the status to book a meeting.
-              </p>
-            )}
-          </Section>
 
           <Section title="Follow-up" description="Send a template or restart automations">
             <div className="space-y-2">
@@ -1075,7 +850,7 @@ const LeadInspector = ({
           </Section>
         </div>
       </aside>
-    </div>
+    </dialog>
   );
 };
 
@@ -1107,87 +882,6 @@ const CardHeader = ({
       {description && <p className="mt-1 text-xs text-text-secondary">{description}</p>}
     </div>
   </div>
-);
-
-const UpcomingMeetingsCard = ({
-  loading,
-  days,
-  meetings,
-  onRefresh,
-}: {
-  loading: boolean;
-  days: number;
-  meetings: GoogleUpcomingMeetingsResponse['meetings'];
-  onRefresh: () => void;
-}) => (
-  <Card>
-    <div className="mb-5 flex items-start justify-between gap-3">
-      <div>
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-app/10 text-accent-app">
-            <CalendarDays className="h-4 w-4" />
-          </span>
-          <h2 className="text-sm font-semibold text-text-primary">Upcoming meetings</h2>
-        </div>
-        <p className="mt-1 text-xs text-text-secondary">Next {days} days from Google Calendar</p>
-      </div>
-      <IconButton label="Refresh meetings" onClick={onRefresh} accent>
-        <RefreshCcw className={`h-4 w-4 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-      </IconButton>
-    </div>
-
-    {loading ? (
-      <div className="space-y-3" aria-busy="true">
-        <LeadSkeleton />
-        <LeadSkeleton />
-      </div>
-    ) : meetings.length === 0 ? (
-      <EmptyPanel>No upcoming meetings found.</EmptyPanel>
-    ) : (
-      <div className="max-h-64 space-y-3 overflow-y-auto pr-1">
-        {meetings.map(meeting => (
-          <article key={meeting.event_id} className="rounded-lg border border-border-app bg-hover-app/20 p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="truncate text-sm font-medium text-text-primary">{meeting.title || 'Untitled meeting'}</h3>
-                <p className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary">
-                  <Clock3 className="h-3.5 w-3.5" />
-                  {formatMeetingRange(meeting.start, meeting.end)}
-                </p>
-              </div>
-              <span className="shrink-0 rounded-full bg-surface-app px-2 py-0.5 text-[10px] font-medium text-text-secondary">
-                {meeting.attendees?.length || 0} attendees
-              </span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {meeting.meet_url && (
-                <a
-                  href={meeting.meet_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border border-border-app bg-surface-app px-2.5 py-1.5 text-xs font-medium text-primary-app hover:bg-hover-app ${focusRing}`}
-                >
-                  <CalendarDays className="h-3.5 w-3.5" />
-                  Meet
-                </a>
-              )}
-              {meeting.html_link && (
-                <a
-                  href={meeting.html_link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border border-border-app bg-surface-app px-2.5 py-1.5 text-xs font-medium text-text-secondary hover:bg-hover-app hover:text-text-primary ${focusRing}`}
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Calendar
-                </a>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
-    )}
-  </Card>
 );
 
 const Select = ({
@@ -1273,16 +967,6 @@ const ChartTooltip = ({ active, payload, label }: any) => {
   );
 };
 
-const formatMeetingRange = (start: string, end: string) => {
-  const startDate = new Date(start);
-  const endDate = new Date(end);
-  if (Number.isNaN(startDate.valueOf()) || Number.isNaN(endDate.valueOf())) return 'Time unavailable';
-  const day = startDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  const startTime = startDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const endTime = endDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  return `${day}, ${startTime} - ${endTime}`;
-};
-
 const Section = ({
   title,
   description,
@@ -1342,7 +1026,7 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement>;
 const PrimaryButton = ({ className = '', ...props }: ButtonProps) => (
   <button
     {...props}
-    className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-app px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 dark:text-black ${focusRing} ${className}`}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-app px-3.5 py-2 text-sm font-medium text-action-app shadow-sm transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 dark:text-black ${focusRing} ${className}`}
   />
 );
 
@@ -1350,13 +1034,6 @@ const SecondaryButton = ({ className = '', ...props }: ButtonProps) => (
   <button
     {...props}
     className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-app bg-surface-app px-3.5 py-2 text-sm font-medium text-text-primary transition hover:bg-hover-app disabled:cursor-not-allowed disabled:opacity-50 ${focusRing} ${className}`}
-  />
-);
-
-const DangerButton = ({ className = '', ...props }: ButtonProps) => (
-  <button
-    {...props}
-    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium text-red-400 transition hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing} ${className}`}
   />
 );
 

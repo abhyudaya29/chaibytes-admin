@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useChai } from '../context/ChaiContext';
-import { Watermark } from './Watermark';
+import { BrandLogo } from './BrandLogo';
 import { ComposeEmail } from './ComposeEmail';
 import { CommandPalette } from './CommandPalette';
+import { api } from '../services/api';
 import {
-  Menu, Bell, Search, Sun, Moon,
+  Menu, Bell, Search, Sun, Moon, CalendarDays,
   PenTool, Mail, FileText, Settings, User,
   Plus, ChevronDown, CheckSquare, Layers, FolderHeart, Send, LogOut, Users, LayoutTemplate, X
 } from 'lucide-react';
-import { navigateTo } from '../utils/navigation';
+import { navPaths } from '../utils/navigation';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -19,7 +20,6 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
   const {
     theme,
     toggleTheme,
-    activeNav,
     setActiveNav,
     setComposeOpen,
     setNewBlogOpen,
@@ -34,33 +34,30 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
   const [isProfileOpen, setProfileOpen] = useState(false);
   const [isNotificationsOpen, setNotificationsOpen] = useState(false);
 
-  // Quick helper to determine active state of menu items
-  const isSelected = (navName: string) => activeNav === navName;
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const syncSidebar = (event: MediaQueryListEvent) => setSidebarOpen(event.matches);
+    const closeSidebar = (event: KeyboardEvent) => {
+      if (!desktop.matches && event.key === 'Escape') setSidebarOpen(false);
+    };
+    desktop.addEventListener('change', syncSidebar);
+    window.addEventListener('keydown', closeSidebar);
+    return () => {
+      desktop.removeEventListener('change', syncSidebar);
+      window.removeEventListener('keydown', closeSidebar);
+    };
+  }, []);
+
 
   const handleNavClick = (nav: string) => {
     setActiveNav(nav);
-    const pathByNav: Record<string, string> = {
-      Dashboard: '/',
-      'Contact Leads': '/leads',
-      Subscribers: '/subscribers',
-      Blogs: '/content',
-      Clients: '/clients',
-      Assets: '/assets',
-      Settings: '/settings',
-      'Email Overview': '/email',
-      'Email Templates': '/email/templates',
-      'Email Activity': '/email/activity',
-      Integrations: '/settings/integrations',
-    };
-    if (pathByNav[nav]) {
-      navigateTo(pathByNav[nav]);
-    }
     if (window.innerWidth < 1024) setSidebarOpen(false);
   };
 
   const workspaceNavItems = [
     { name: 'Dashboard', label: 'Overview', icon: Layers },
     { name: 'Contact Leads', label: 'Leads', icon: CheckSquare },
+    { name: 'Bookings', label: 'Bookings', icon: CalendarDays },
     { name: 'Subscribers', label: 'Subscribers', icon: Mail },
     { name: 'Blogs', label: 'Content', icon: PenTool },
     { name: 'Clients', label: 'Clients', icon: FolderHeart },
@@ -78,32 +75,21 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
     { name: 'Integrations', label: 'Integrations', icon: Settings },
   ];
 
+  const platformNavItems = api.getSuperAdminStatus() !== false
+    ? [{ name: 'Super admin', label: 'Super admin', icon: Users }]
+    : [];
+
   const renderNavItem = (item: { name: string; label: string; icon: React.ElementType }) => {
     const Icon = item.icon;
     const currentPath = window.location.pathname;
-    const pathByName: Record<string, string> = {
-      Dashboard: '/',
-      'Contact Leads': '/leads',
-      Subscribers: '/subscribers',
-      Blogs: '/content',
-      Clients: '/clients',
-      Assets: '/assets',
-      Settings: '/settings',
-      'Email Overview': '/email',
-      'Email Templates': '/email/templates',
-      'Email Activity': '/email/activity',
-      Integrations: '/settings/integrations',
-    };
-    const pathActive =
-      pathByName[item.name] === currentPath ||
-      (item.name === 'Email Overview' && currentPath === '/email') ||
-      (item.name === 'Email Templates' && currentPath.startsWith('/email/templates')) ||
-      (item.name === 'Email Activity' && currentPath === '/email/activity') ||
-      (item.name === 'Integrations' && currentPath === '/settings/integrations');
-    const active = isSelected(item.name) || pathActive;
+    const active = navPaths[item.name] === currentPath
+      || (item.name === 'Email Templates' && currentPath.startsWith('/email/templates/'))
+      || (item.name === 'Bookings' && (currentPath.startsWith('/bookings/') || currentPath === '/settings/google'));
     return (
       <button
         key={item.name}
+        aria-current={active ? "page" : undefined}
+        aria-label={item.label}
         onClick={() => handleNavClick(item.name)}
         className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all ${
           active
@@ -118,9 +104,9 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
   };
 
   return (
-    <div className="min-h-screen flex text-text-primary bg-bg-app relative overflow-hidden">
-      <Watermark />
+    <div className="relative flex h-dvh w-full overflow-hidden bg-bg-app text-text-primary">
 
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-surface-app focus:p-3">Skip to content</a>
       {isSidebarOpen && (
         <button
           type="button"
@@ -132,29 +118,23 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
 
       {/* Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 bg-sidebar-app border-r border-border-app flex flex-col justify-between transition-all duration-300 z-30 lg:relative lg:translate-x-0 ${
-          isSidebarOpen ? 'w-72 translate-x-0' : 'w-72 -translate-x-full lg:w-20'
+        className={`fixed inset-y-0 left-0 z-30 flex flex-col justify-between overflow-y-auto border-r border-border-app bg-sidebar-app lg:sticky lg:top-0 lg:h-full lg:translate-x-0 lg:transition-transform lg:duration-300 motion-reduce:transition-none ${
+          isSidebarOpen ? 'w-72 translate-x-0' : 'invisible w-72 -translate-x-full lg:visible lg:w-20'
         }`}
       >
-        <div className="p-5 space-y-8">
+        <div className="p-4 space-y-6">
           {/* Logo & Brand Header */}
           <div className="flex items-center gap-3 px-1">
-            <div className="w-10 h-10 rounded-lg bg-primary-app flex items-center justify-center text-white font-bold shadow-sm">
-              <span className="font-heading text-lg">C</span>
-            </div>
-            {isSidebarOpen && (
-              <div className="flex flex-col">
-                <span className="font-heading font-semibold text-sm tracking-wide text-text-primary uppercase">Chaibytes</span>
-                <span className="text-[11px] text-text-secondary">CRM workspace</span>
-              </div>
-            )}
+            <button type="button" onClick={() => handleNavClick('Dashboard')} aria-label="ChaiBytes overview" className="flex items-center rounded-lg">
+              <BrandLogo compact={!isSidebarOpen} />
+            </button>
             <button type="button" onClick={() => setSidebarOpen(false)} aria-label="Close navigation" className="ml-auto rounded-lg p-2 text-text-secondary hover:bg-hover-app lg:hidden">
               <X className="h-4 w-4" />
             </button>
           </div>
 
           {/* Navigation Section */}
-          <nav className="space-y-6">
+          <nav className="space-y-4">
             <div>
               <span className={`text-[10px] uppercase font-bold text-text-secondary/70 tracking-widest px-3 block mb-3 ${!isSidebarOpen && 'sr-only'}`}>
                 Workspace
@@ -181,6 +161,16 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
                 {settingsNavItems.map(renderNavItem)}
               </div>
             </div>
+            {platformNavItems.length > 0 && (
+              <div>
+                <span className={`text-[10px] uppercase font-bold text-text-secondary/70 tracking-widest px-3 block mb-3 ${!isSidebarOpen && 'sr-only'}`}>
+                  Platform
+                </span>
+                <div className="space-y-1.5">
+                  {platformNavItems.map(renderNavItem)}
+                </div>
+              </div>
+            )}
           </nav>
         </div>
 
@@ -199,6 +189,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
               </div>
             )}
             <button
+              aria-label={isSidebarOpen ? "Collapse navigation" : "Expand navigation"}
               onClick={() => setSidebarOpen(!isSidebarOpen)}
               className="p-1.5 rounded-lg hover:bg-hover-app text-text-secondary ml-auto"
             >
@@ -209,22 +200,24 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
       </aside>
 
       {/* Main Panel Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 z-10 relative">
+      <div className="relative z-10 flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {/* Top Header bar */}
-        <header className="relative z-20 h-16 border-b border-border-app bg-surface-app/90 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-          <button type="button" onClick={() => setSidebarOpen(true)} aria-label="Open navigation" className="shrink-0 rounded-lg border border-border-app p-2 text-text-secondary hover:bg-hover-app lg:hidden">
+        <header className="relative z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-border-app bg-surface-app/90 px-3 backdrop-blur-md sm:gap-4 sm:px-6">
+          <button type="button" aria-expanded={isSidebarOpen} onClick={() => setSidebarOpen(true)} aria-label="Open navigation" className="shrink-0 rounded-lg border border-border-app p-3 text-text-secondary hover:bg-hover-app lg:hidden">
             <Menu className="h-4 w-4" />
           </button>
           
           {/* Left search click trigger */}
-          <div
+          <button
+            type="button"
+            aria-label="Quick search"
             onClick={() => setCommandPaletteOpen(true)}
-            className="hidden sm:flex items-center bg-hover-app/50 border border-border-app rounded-lg px-3 py-2 w-48 lg:w-72 cursor-pointer text-text-secondary hover:border-primary-app/40 transition-all"
+            className="flex items-center bg-hover-app/50 border border-border-app rounded-lg px-3 min-h-11 py-2 sm:w-48 lg:w-72 cursor-pointer text-text-secondary hover:border-primary-app/40 transition-all"
           >
-            <Search className="w-4 h-4 mr-2" />
-            <span className="text-xs">Quick search...</span>
-            <kbd className="bg-surface-app border border-border-app px-1 py-0.5 rounded text-[9px] ml-auto font-mono">⌘K</kbd>
-          </div>
+            <Search className="w-4 h-4 sm:mr-2" />
+            <span className="hidden text-xs sm:inline">Quick search</span>
+            <kbd className="hidden bg-surface-app border border-border-app px-1 py-0.5 rounded text-[9px] ml-auto font-mono sm:inline">⌘K</kbd>
+          </button>
 
           {/* Right Header Panel Actions */}
           <div className="flex items-center gap-3">
@@ -329,7 +322,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
             <div className="relative">
               <button
                 onClick={() => setProfileOpen(!isProfileOpen)}
-                className="w-9 h-9 rounded-full bg-primary-app flex items-center justify-center text-white font-semibold text-xs border border-border-app"
+                className="w-9 h-9 rounded-full bg-primary-app flex items-center justify-center text-action-app font-semibold text-xs border border-border-app"
               >
                 F
               </button>
@@ -374,7 +367,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
         </header>
 
         {/* Main Content Area */}
-        <main className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto max-w-[1440px] mx-auto w-full relative">
+        <main id="main-content" className="relative mx-auto min-h-0 w-full max-w-[1440px] flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 lg:p-6">
           {children}
         </main>
       </div>
@@ -386,21 +379,20 @@ export const Layout: React.FC<LayoutProps> = ({ children, onLogout }) => {
       <CommandPalette />
 
       {/* Toast Notifications container */}
-      <div className="fixed top-5 right-5 z-50 flex flex-col gap-3 max-w-sm pointer-events-none">
-        {toasts.map(toast => (
+      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 left-4 z-50 ml-auto flex max-w-sm flex-col gap-2 sm:left-auto">
+        {toasts.slice(-2).map(toast => (
           <div
             key={toast.id}
-            onClick={() => removeToast(toast.id)}
-            className={`pointer-events-auto flex items-center justify-between gap-3 px-4 py-3 rounded-xl border backdrop-blur-md shadow-lg cursor-pointer transition-all duration-300 transform hover:translate-y-[-2px] animate-in fade-in slide-in-from-top-4 ${
+            className={`pointer-events-auto flex items-center justify-between gap-3 rounded-lg border bg-surface-app px-4 py-3 shadow-sm ${
               toast.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                ? 'border-success-app/40 text-success-app'
                 : toast.type === 'error'
-                ? 'bg-red-500/10 border-red-500/30 text-red-400'
-                : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-400'
+                ? 'border-danger-app/40 text-danger-app'
+                : 'border-border-app text-text-primary'
             }`}
           >
             <span className="text-xs font-semibold">{toast.message}</span>
-            <button className="text-[10px] opacity-65 hover:opacity-100 font-bold ml-2">✕</button>
+            <button type="button" aria-label="Dismiss notification" onClick={() => removeToast(toast.id)} className="ml-2 rounded p-1"><X size={16} /></button>
           </div>
         ))}
       </div>

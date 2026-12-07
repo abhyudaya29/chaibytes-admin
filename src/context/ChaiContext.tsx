@@ -1,3 +1,4 @@
+import { navigateTo, navPaths } from '../utils/navigation';
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { api, parseMarkdownToBlocksAndHtml, normalizeMarkdownForPublicSite, ARHASOFT_SITE_KEY } from '../services/api';
 import type { ApiSubscriber, ApiCampaign, ApiEmailLog, ApiEmailTemplate, ApiBlog } from '../services/api';
@@ -116,7 +117,6 @@ export interface ToastMessage {
 interface ChaiContextType {
   theme: 'light' | 'dark';
   toggleTheme: () => void;
-  activeNav: string;
   setActiveNav: (nav: string) => void;
   
   // Data
@@ -197,8 +197,12 @@ const getLocalStorageData = <T,>(key: string, fallback: T): T => {
 };
 
 export const ChaiProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
-  const [activeNav, setActiveNav] = useState('Dashboard');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem('chaibytes_theme') === 'dark' ? 'dark' : 'light'
+  );
+  const setActiveNav = (nav: string) => {
+    if (navPaths[nav]) navigateTo(navPaths[nav]);
+  };
   
   // Modals state
   const [isComposeOpen, setComposeOpen] = useState(false);
@@ -216,6 +220,7 @@ export const ChaiProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } else {
       root.classList.remove('dark');
     }
+    localStorage.setItem('chaibytes_theme', theme);
   }, [theme]);
 
   const toggleTheme = () => {
@@ -856,7 +861,6 @@ export const ChaiProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <ChaiContext.Provider value={{
       theme,
       toggleTheme,
-      activeNav,
       setActiveNav,
       blogs,
       blogSiteKey,
