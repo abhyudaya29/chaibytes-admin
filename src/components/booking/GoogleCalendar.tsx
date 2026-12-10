@@ -6,7 +6,15 @@ import { useChai } from '../../context/ChaiContext';
 import { bookingError, eventTime, externalLink, localTimezone } from '../../utils/booking';
 import { BookingDialog, BookingError, BookingSkeleton } from './BookingUI';
 
-export function GoogleCalendar({ calendar, onDisconnect }: { calendar: GoogleCalendarStatus; onDisconnect: () => void }) {
+export function GoogleCalendar({
+  calendar,
+  onDisconnect,
+  hideUpcoming = false,
+}: {
+  calendar: GoogleCalendarStatus;
+  onDisconnect: () => void;
+  hideUpcoming?: boolean;
+}) {
   const { addToast } = useChai();
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -43,11 +51,11 @@ export function GoogleCalendar({ calendar, onDisconnect }: { calendar: GoogleCal
 
   const needsAccess = calendar.connected && !calendar.availability_authorized;
 
-  return <div className="booking-calendar-grid">
+  return <div className={`booking-calendar-grid${hideUpcoming ? ' is-single' : ''}`}>
     <section className="booking-panel">
       <div className="booking-panel-heading">
         <CalendarDays size={22} aria-hidden="true" />
-        <div><h2>Calendar connection</h2><p>One shared primary calendar for your organization.</p></div>
+        <div><h2>Calendar connection</h2><p>This connection belongs to your signed-in account.</p></div>
       </div>
       {calendar.connected && calendar.google_email && <p className="booking-calendar-email">{calendar.google_email}</p>}
       {callback && calendar.connected && !needsAccess && <p className="booking-success-text" role="status">Google Calendar connected</p>}
@@ -70,7 +78,7 @@ export function GoogleCalendar({ calendar, onDisconnect }: { calendar: GoogleCal
         </div>
       </BookingDialog>}
     </section>
-    <UpcomingEvents connected={calendar.connected} />
+    {!hideUpcoming && <UpcomingEvents connected={calendar.connected} />}
   </div>;
 }
 

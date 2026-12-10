@@ -8,6 +8,8 @@ import { useCalendarStatus } from '../components/booking/useCalendarStatus';
 import { LeadBooking } from '../components/booking/LeadBooking';
 import { WeeklyHours } from '../components/booking/WeeklyHours';
 import { bookingError, formatBookingDate } from '../utils/booking';
+import type { TherapistTeam } from '../services/api';
+import { assigneeLabel, getBookingMember, getMemberCalendar, isTeamOwner } from '../utils/therapistTeam';
 import './bookings.css';
 
 const pageSize = 50;
@@ -20,8 +22,28 @@ const views = [
 export function Bookings({ path }: { path: string }) {
   const { calendar, setCalendar, error, retry } = useCalendarStatus();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [team, setTeam] = useState<TherapistTeam | null>(null);
+  const [teamError, setTeamError] = useState('');
+  const [teamLoading, setTeamLoading] = useState(api.isTherapistOrganization());
+  const [teamAttempt, setTeamAttempt] = useState(0);
+  const therapistOrganization = api.isTherapistOrganization();
   const selectedPath = path === '/settings/google' ? '/bookings/calendar' : path;
   const calendarView = selectedPath === '/bookings/calendar';
+  const isOwner = isTeamOwner(team);
+
+  useEffect(() => {
+    if (!therapistOrganization) return;
+    let active = true;
+    api.getTherapistTeam().then(value => {
+      if (active) setTeam(value);
+    }).catch(reason => {
+      if (active) setTeamError(bookingError(reason, 'Could not load therapist team.'));
+    }).finally(() => {
+      if (active) setTeamLoading(false);
+    });
+    return () => { active = false; };
+  }, [therapistOrganization, teamAttempt]);
+
   const statusLabel = !calendar ? 'Checking calendar…' : !calendar.connected ? 'Calendar disconnected'
     : calendar.availability_authorized ? 'Calendar connected' : 'Calendar needs permission';
 
@@ -31,7 +53,7 @@ export function Bookings({ path }: { path: string }) {
         <h1>Bookings</h1>
         <p>Review website requests and manage when visitors can book a session.</p>
       </div>
-      {!error && <BookingLink to="/bookings/calendar" className={`booking-health ${calendar?.availability_authorized ? 'booking-success-text' : calendar ? 'booking-warning-text' : ''}`}>
+      {!error && <BookingLink to={therapistOrganization ? "/settings/team" : "/bookings/calendar"} className={`booking-health ${calendar?.availability_authorized ? 'booking-success-text' : calendar ? 'booking-warning-text' : ''}`}>
         <span aria-hidden="true" />{statusLabel}
       </BookingLink>}
     </header>
@@ -39,15 +61,22 @@ export function Bookings({ path }: { path: string }) {
       {views.map(view => <BookingLink key={view.path} to={view.path} current={selectedPath === view.path}>{view.label}</BookingLink>)}
     </nav>
     {error && <BookingError retry={retry}>{error}</BookingError>}
-    {calendarView ? calendar ? <GoogleCalendar calendar={calendar} onDisconnect={() => setCalendar({ connected: false })} />
+    {teamError && <BookingError retry={() => { setTeamError(''); setTeamLoading(true); setTeamAttempt(value => value + 1); }}>{teamError}</BookingError>}
+    {calendarView ? calendar ? <GoogleCalendar calendar={calendar} hideUpcoming={therapistOrganization} onDisconnect={() => setCalendar({ connected: false })} />
       : !error && <BookingSkeleton label="Checking calendar connection" />
-      : selectedPath === '/bookings/hours' ? <WeeklyHours />
-      : <RequestQueue calendar={calendar} selectedId={selectedId} onSelect={setSelectedId} />}
+      : selectedPath === '/bookings/hours' && therapistOrganization && teamLoading
+        ? <BookingSkeleton label="Checking schedule permissions" />
+      : selectedPath === '/bookings/hours' && therapistOrganization && !team
+        ? <section className="booking-panel"><h2>Schedule unavailable</h2><p>Confirm your team permissions before changing the organization schedule.</p></section>
+      : selectedPath === '/bookings/hours' ? <WeeklyHours readOnly={therapistOrganization && !isOwner} />
+      : <RequestQueue calendar={calendar} team={team} therapistOrganization={therapistOrganization}
+        canEditHours={!therapistOrganization || isOwner} selectedId={selectedId} onSelect={setSelectedId} />}
   </div>;
 }
 
-function RequestQueue({ calendar, selectedId, onSelect }: {
-  calendar: GoogleCalendarStatus | null; selectedId: string | null; onSelect: (id: string) => void;
+function RequestQueue({ calendar, team, therapistOrganization, canEditHours, selectedId, onSelect }: {
+  calendar: GoogleCalendarStatus | null; team: TherapistTeam | null; therapistOrganization: boolean;
+  canEditHours: boolean; selectedId: string | null; onSelect: (id: string) => void;
 }) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState<{ items: CrmLead[]; total: number } | null>(null);
@@ -58,6 +87,7 @@ function RequestQueue({ calendar, selectedId, onSelect }: {
   const [detailRevision, setDetailRevision] = useState(0);
   const [mutating, setMutating] = useState(false);
   const detailRegion = useRef<HTMLElement>(null);
+  const bookingMember = lead ? getBookingMember(lead, team) : undefined;
 
   useEffect(() => {
     let active = true;
@@ -134,6 +164,7 @@ function RequestQueue({ calendar, selectedId, onSelect }: {
             <div>
               <strong>{item.name}</strong>
               <span>{item.requested_start_time ? formatBookingDate(item.requested_start_time, item.requested_timezone, true) : item.email}</span>
+              {team && <span className="booking-assigned-label">{assigneeLabel(item, team)}</span>}
             </div>
             <ChevronRight size={18} aria-hidden="true" />
           </button>
@@ -141,7 +172,7 @@ function RequestQueue({ calendar, selectedId, onSelect }: {
       </ul> : <div className="booking-empty">
         <CalendarCheck size={23} aria-hidden="true" /><h3>No pending requests</h3>
         <p>When a visitor chooses a time on your website, the request appears here.</p>
-        <BookingLink to="/bookings/hours" className="booking-button">Manage weekly hours</BookingLink>
+        {canEditHours && <BookingLink to="/bookings/hours" className="booking-button">Manage weekly hours</BookingLink>}
       </div>)}
       {result && result.total > pageSize && <div className="booking-pagination">
         <span>{offset + 1}–{offset + result.items.length} of {result.total}</span>
@@ -157,8 +188,15 @@ function RequestQueue({ calendar, selectedId, onSelect }: {
       </div> : detailError ? <BookingError retry={refreshLead}>{detailError}</BookingError>
         : !lead ? <BookingSkeleton label="Loading booking request" />
         : <>
-          <div className="booking-person"><h2>{lead.name}</h2><p>{lead.email}</p></div>
-          <LeadBooking key={lead.id} lead={lead} calendar={calendar} queue onPeek={refreshLead} onBusyChange={setMutating} onLeadChange={updated => {
+          <div className="booking-person">
+            <h2>{lead.name}</h2><p>{lead.email}</p>
+            {team && <p className="booking-assigned-label">Therapist: {assigneeLabel(lead, team)}</p>}
+          </div>
+          <LeadBooking key={lead.id} lead={lead}
+            calendar={therapistOrganization ? getMemberCalendar(bookingMember, calendar) : calendar}
+            calendarMemberName={bookingMember?.full_name}
+            canConnectCalendar={!therapistOrganization || Boolean(bookingMember?.is_current_user)}
+            queue onPeek={refreshLead} onBusyChange={setMutating} onLeadChange={updated => {
             setLead(updated);
             refreshQueue();
           }} />

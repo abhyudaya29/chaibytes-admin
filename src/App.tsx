@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Layout } from './components/Layout';
 import { Auth } from './pages/Auth';
 import { Dashboard } from './pages/Dashboard';
@@ -16,17 +16,21 @@ import { EmailActivity } from './pages/EmailActivity';
 import { Integrations } from './pages/Integrations';
 import { SuperAdmin } from './pages/SuperAdmin';
 import { PasswordReset } from './pages/PasswordReset';
+import { AcceptTeamInvitation } from './pages/AcceptTeamInvitation';
 
 import { api } from './services/api';
+import { BookingSkeleton } from './components/booking/BookingUI';
+
+const TeamSettings = lazy(() => import('./pages/TeamSettings').then(module => ({ default: module.TeamSettings })));
 
 function App() {
   const [isAuthenticated, setAuthenticated] = useState(() => Boolean(api.getCrmAccessToken()));
-  const [location, setLocation] = useState(() => window.location.pathname + window.location.search);
+  const [location, setLocation] = useState(() => window.location.pathname);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const path = location.split('?')[0];
+  const path = location;
 
   useEffect(() => {
-    const handleRoute = () => setLocation(window.location.pathname + window.location.search);
+    const handleRoute = () => setLocation(window.location.pathname);
     window.addEventListener('popstate', handleRoute);
     const expireSession = () => {
       api.clearCrmAuth();
@@ -49,6 +53,15 @@ function App() {
     }} />;
   }
 
+  if (path === '/accept-team-invitation') {
+    return <AcceptTeamInvitation onAccepted={() => {
+      setSessionExpired(false);
+      window.history.replaceState(null, '', '/leads');
+      setLocation('/leads');
+      setAuthenticated(true);
+    }} />;
+  }
+
   if (!isAuthenticated) {
     return <Auth sessionExpired={sessionExpired} onAuthSuccess={() => {
       setSessionExpired(false);
@@ -57,6 +70,11 @@ function App() {
   }
 
   const renderActivePage = () => {
+    if (path === '/settings/team' || (path === '/settings/google' && api.isTherapistOrganization())) {
+      return <Suspense fallback={<div className="booking-ui"><BookingSkeleton label="Loading team settings" /></div>}>
+        <TeamSettings />
+      </Suspense>;
+    }
     if (path === '/leads') return <Leads />;
     if (path.startsWith('/bookings') || path === '/settings/google') return <Bookings path={path} />;
     if (path === '/subscribers') return <Newsletter />;
@@ -78,7 +96,7 @@ function App() {
   };
 
   return (
-    <Layout onLogout={() => {
+    <Layout path={path} onLogout={() => {
       api.clearCrmAuth();
       window.history.replaceState({}, '', '/');
       setLocation('/');

@@ -187,14 +187,14 @@ const MarkdownRenderer: React.FC<{ content: string }> = ({ content }) => {
 };
 
 export const Blogs: React.FC = () => {
-  const { blogs, blogSiteKey, setBlogSiteKey, addBlog, updateBlog, deleteBlog, setNewBlogOpen, authors, addAuthor } = useChai();
+  const { blogs, blogSiteKey, setBlogSiteKey, addBlog, updateBlog, deleteBlog, isNewBlogOpen, setNewBlogOpen, authors, addAuthor } = useChai();
 
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [activeTab, setActiveTab] = useState<'all' | 'published' | 'draft'>('all');
 
   // Editing / Writing state
-  const [isWriting, setIsWriting] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [editingBlogId, setEditingBlogId] = useState<string | null>(null);
   
   // Editor Content states
@@ -307,7 +307,7 @@ export const Blogs: React.FC = () => {
   };
 
   // Start creating new blog
-  const handleStartNew = () => {
+  const resetEditor = () => {
     setEditingBlogId(null);
     setTitle('');
     setContent('');
@@ -318,9 +318,19 @@ export const Blogs: React.FC = () => {
     setSeoDesc('');
     setAuthorName('');
     setNewAuthorInput('');
-    setIsWriting(true);
     setEditorTab('write');
     setSettingsDrawerOpen(false);
+  };
+
+  const handleStartNew = () => {
+    resetEditor();
+    setNewBlogOpen(true);
+  };
+
+  const closeEditor = () => {
+    resetEditor();
+    setIsEditing(false);
+    setNewBlogOpen(false);
   };
 
   // Start editing existing blog
@@ -335,7 +345,7 @@ export const Blogs: React.FC = () => {
     setSeoDesc(blog.seoDesc);
     setAuthorName(blog.authorName || '');
     setNewAuthorInput('');
-    setIsWriting(true);
+    setIsEditing(true);
     setEditorTab('write');
     setSettingsDrawerOpen(false);
   };
@@ -369,8 +379,7 @@ export const Blogs: React.FC = () => {
       addBlog(payload);
     }
 
-    setIsWriting(false);
-    setNewBlogOpen(false);
+    closeEditor();
   };
 
   // Filter Blogs lists
@@ -383,7 +392,7 @@ export const Blogs: React.FC = () => {
 
   return (
     <div className="space-y-6 relative min-h-[calc(100vh-140px)]">
-      {isWriting ? (
+      {(isNewBlogOpen || isEditing) ? (
         /* ==================== HASHNODE-LIKE BLOG WRITER ==================== */
         <div className="flex flex-col h-[calc(100vh-140px)] bg-surface-app border border-border-app rounded-2xl overflow-hidden relative shadow-lg">
           
@@ -391,7 +400,7 @@ export const Blogs: React.FC = () => {
           <div className="flex items-center justify-between px-6 py-3.5 border-b border-border-app bg-hover-app/30">
             <div className="flex items-center gap-4">
               <button
-                onClick={() => setIsWriting(false)}
+                onClick={closeEditor}
                 className="p-1.5 rounded-lg hover:bg-hover-app text-text-secondary hover:text-text-primary transition-all"
                 title="Back to all posts"
               >

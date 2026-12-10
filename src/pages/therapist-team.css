@@ -1,0 +1,155 @@
+.therapist-team {
+  max-width: 1280px;
+  margin-inline: auto;
+  --team-field-border: color-mix(in srgb, var(--text-secondary) 65%, var(--surface-app));
+}
+
+.team-calendar-strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px 16px;
+  padding: clamp(16px, 2.5vw, 24px);
+  border: 1px solid var(--border-app);
+  border-inline-start: 4px solid var(--primary-app);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent-app) 8%, var(--surface-app));
+}
+
+.team-calendar-strip p { margin-top: 4px; }
+.team-calendar-strip > .booking-error, .team-calendar-strip > .booking-actions { grid-column: 1 / -1; }
+.team-calendar-icon, .team-avatar {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--primary-app);
+  background: color-mix(in srgb, var(--accent-app) 12%, var(--surface-app));
+}
+
+.team-calendar-status {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 7px;
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.team-calendar-status > span { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.team-calendar-status.is-connected { color: var(--success-app); }
+.team-calendar-status.is-disconnected { color: var(--warning-app); }
+.team-calendar-strip > .team-calendar-status { grid-column: 2; }
+.team-grid { display: grid; gap: 16px; align-items: start; }
+
+.team-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding-block: 14px;
+  border-top: 1px solid var(--border-app);
+}
+
+.team-member:last-child { padding-bottom: 0; }
+.team-member-person { display: flex; align-items: center; gap: 12px; min-width: 0; grid-column: 1 / -1; }
+.team-member-person > div { min-width: 0; }
+.team-avatar { flex-shrink: 0; border-radius: 50%; font-weight: 600; }
+.team-self { margin-inline-start: 8px; color: var(--text-secondary); font-size: .75rem; }
+.team-member-calendar { min-width: 0; }
+.team-member-calendar p, .team-member-person p { font-size: .8125rem; }
+.team-member-calendar p:empty { display: none; }
+
+.team-invite-form { display: grid; gap: 10px; }
+.team-invite-form input, .team-accept .booking-form input { border-color: var(--team-field-border); }
+.team-invite-result {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--success-app) 40%, var(--border-app));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--success-app) 7%, var(--surface-app));
+}
+
+.team-pending { display: grid; gap: 8px; padding-top: 16px; border-top: 1px solid var(--border-app); }
+.team-pending li { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding-block: 10px; }
+.team-pending li + li { border-top: 1px solid var(--border-app); }
+.team-pending li > div { min-width: min(100%, 156px); flex: 1; }
+.team-pending li p, .team-invite-result p { font-size: .8125rem; }
+
+.team-dialog-overlay { position: fixed; inset: 0; z-index: 80; background: rgb(20 11 8 / 60%); }
+.team-dialog {
+  position: fixed;
+  z-index: 81;
+  inset: 0;
+  margin: auto;
+  width: min(calc(100% - 32px), 460px);
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  border: 1px solid transparent;
+  border-radius: 18px;
+  background: var(--surface-app);
+  box-shadow: 0 3px 8px oklch(0 0 0 / 0.15), 0 20px 60px oklch(0 0 0 / 0.25);
+}
+
+.team-dialog .booking-actions { justify-content: flex-end; }
+.team-accept {
+  --team-field-border: color-mix(in srgb, var(--text-secondary) 65%, var(--surface-app));
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--bg-app);
+}
+.team-accept-panel { width: min(100%, 460px); }
+.team-accept .brand-logo { margin-bottom: 10px; }
+.team-accept .booking-form { display: grid; gap: 16px; }
+.team-accept .booking-form > button { width: 100%; }
+.team-accept h1 { font-size: clamp(1.875rem, 6vw, 2.5rem); }
+
+@media (min-width: 700px) {
+  .team-member { grid-template-columns: minmax(0, 1fr) minmax(90px, .65fr) auto; gap: 12px; }
+  .team-member-person { grid-column: auto; }
+  .team-grid-owner .team-member { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) 94px; }
+}
+@media (min-width: 850px) {
+  .team-calendar-strip { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .team-calendar-strip > :is(.team-calendar-status, .booking-actions) { grid-column: auto; }
+}
+@media (min-width: 1220px) {
+  .team-grid-owner { grid-template-columns: minmax(0, 1.6fr) minmax(305px, 1fr); }
+}
+
+.lead-inbox-results:has(.lead-inbox-row) { padding: 0; overflow: hidden; }
+.lead-inbox-results li + li { border-top: 1px solid var(--border-app); }
+.lead-inbox-row {
+  display: grid;
+  width: 100%;
+  min-height: 64px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 12px 16px;
+  text-align: left;
+}
+.lead-inbox-row:focus-visible { outline-offset: -3px !important; }
+.lead-inbox-person { grid-column: 2; min-width: 0; }
+.lead-inbox-person > span { display: block; overflow-wrap: anywhere; color: var(--text-secondary); }
+.lead-inbox-assignee { grid-column: 2; overflow-wrap: anywhere; color: var(--text-secondary); }
+.lead-inbox-status { display: inline-flex; align-items: center; gap: 6px; font-size: .8125rem; }
+.lead-inbox-status > span { width: 7px; height: 7px; border-radius: 50%; }
+.lead-inbox-row > svg { grid-row: 1; grid-column: 3; justify-self: end; }
+@media (max-width: 699px) { .lead-inbox-status { grid-column: 2; } }
+.lead-inbox-row:active { background: var(--hover-app); }
+@media (hover: hover) { .lead-inbox-row:hover { background: var(--hover-app); } }
+@media (min-width: 700px) {
+  .lead-inbox-row { grid-template-columns: auto minmax(0, 1.6fr) minmax(0, 1fr) minmax(72px, .5fr) auto; }
+  .lead-inbox-assignee, .lead-inbox-row > svg { grid-column: auto; grid-row: auto; }
+}

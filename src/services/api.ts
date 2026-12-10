@@ -258,8 +258,8 @@ const getApiErrorMessage = async (res: Response, fallback: string) => {
     const payload = await res.json();
     const detail = payload?.detail ?? payload?.message ?? payload?.error;
     if (typeof detail === "string") return detail;
-    if (Array.isArray(detail)) return `${fallback}: ${JSON.stringify(detail)}`;
-  } catch (e) {
+    if (Array.isArray(detail)) return fallback;
+  } catch {
     // Fall back to the response status below when the body is not JSON.
   }
   return `${fallback} (${res.status})`;
@@ -361,8 +361,40 @@ export interface CrmLead {
   requested_end_time?: string | null;
   requested_timezone?: string | null;
   booking_hold_until?: string | null;
+  assigned_user_id?: string | null;
   created_at: string;
   updated_at?: string;
+}
+
+export interface TherapistTeamMember {
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: string;
+  is_owner: boolean;
+  is_active: boolean;
+  is_current_user: boolean;
+  calendar_connected: boolean;
+  availability_authorized?: boolean;
+  google_email?: string;
+}
+
+export interface TherapistTeam {
+  organization_name?: string;
+  current_user_id?: string;
+  current_role?: string;
+  members: TherapistTeamMember[];
+}
+
+export interface TeamInvitation {
+  id: string;
+  email: string;
+  expires_at: string;
+}
+
+export interface TeamInvitationVerification {
+  organization_name: string;
+  email: string;
 }
 
 export interface BookingHours {
@@ -392,6 +424,7 @@ export interface GoogleCalendarBooking {
   id: string;
   organization_id: number;
   lead_id: string;
+  assigned_user_id?: string | null;
   google_event_id: string;
   google_calendar_id: string;
   meet_url: string;
@@ -631,8 +664,73 @@ const normalizeCrmList = <T,>(payload: T[] | CrmListResponse<T>): CrmListRespons
   return Array.isArray(payload) ? { items: payload, total: payload.length } : payload;
 };
 
+type JsonRecord = Record<string, unknown>;
+
+const asRecord = (value: unknown): JsonRecord =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
+
+const asString = (value: unknown) =>
+  typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+const normalizeTherapistTeam = (payload: JsonRecord): TherapistTeam => {
+  const teamData = asRecord(payload.team);
+  const data = Object.keys(teamData).length ? teamData : payload;
+  const organization = Object.keys(asRecord(payload.organization)).length
+    ? asRecord(payload.organization)
+    : asRecord(data.organization);
+  const currentUser = Object.keys(asRecord(payload.current_user)).length
+    ? asRecord(payload.current_user)
+    : asRecord(data.current_user);
+  const currentUserData = api.getCrmUserData();
+  const currentUserId = asString(
+    payload.current_user_id ?? payload.current_member_id ?? payload.user_id ??
+    data.current_user_id ?? currentUser.user_id ?? currentUser.id ?? currentUserData.id,
+  );
+  const currentEmail = asString(currentUser.email ?? currentUserData.email).toLowerCase();
+  const source = Array.isArray(data.members) ? data.members : Array.isArray(data.items) ? data.items : [];
+  const rows = source.map(asRecord);
+  const members: TherapistTeamMember[] = rows.map(row => {
+    const user = asRecord(row.user);
+    const userId = asString(row.user_id ?? user.user_id ?? user.id ?? row.id);
+    const role = (asString(row.role ?? row.organization_role) || (row.is_owner ? "owner" : "therapist")).trim().toLowerCase();
+    const email = asString(row.email ?? user.email);
+    const calendar = asRecord(row.calendar ?? row.google_calendar);
+    const authorized = row.availability_authorized ?? row.calendar_authorized ?? row.google_calendar_authorized ?? calendar.availability_authorized;
+    const userIsSelf = row.is_current_user;
+    return {
+      user_id: userId,
+      full_name: asString(row.full_name ?? row.display_name ?? row.name ?? user.full_name) || email,
+      email,
+      role,
+      is_owner: Boolean(row.is_owner || ["owner", "organization_owner", "org_owner"].includes(role)),
+      is_active: row.is_active !== false && row.active !== false && row.status !== "inactive",
+      is_current_user: typeof userIsSelf === "boolean"
+        ? userIsSelf
+        : Boolean((currentUserId && userId === currentUserId) || (currentEmail && email.toLowerCase() === currentEmail)),
+      calendar_connected: Boolean(row.calendar_connected ?? row.google_calendar_connected ?? row.connected ?? calendar.connected),
+      availability_authorized: typeof authorized === "boolean" ? authorized : undefined,
+      google_email: asString(row.google_email ?? row.calendar_email ?? row.google_calendar_email ?? calendar.google_email) || undefined,
+    };
+  });
+  const currentMember = members.find(member => member.is_current_user);
+  return {
+    organization_name: asString(payload.organization_name ?? data.organization_name ?? organization.name) || undefined,
+    current_user_id: currentUserId || currentMember?.user_id,
+    current_role: asString(
+      payload.current_role ?? payload.current_user_role ?? payload.user_role ?? payload.role ?? data.current_role ??
+      currentUser.role ?? (currentMember?.is_owner ? "owner" : currentMember?.role) ?? currentUserData.role ??
+      (currentUserData.is_owner ? "owner" : undefined),
+    ).trim().toLowerCase() || undefined,
+    members,
+  };
+};
+
 const isSuperAdminResponse = (payload: CrmAuthResponse) => {
-  const user = payload.user && typeof payload.user === "object" ? payload.user : {};
+  const user = payload.user && typeof payload.user === "object"
+    ? payload.user
+    : payload.current_user && typeof payload.current_user === "object"
+      ? payload.current_user
+      : {};
   const flags = [payload.is_superadmin, payload.is_super_admin, user.is_superadmin, user.is_super_admin];
   const explicitFlag = flags.find(value => typeof value === "boolean");
   if (typeof explicitFlag === "boolean") return explicitFlag;
@@ -645,6 +743,7 @@ export const api = {
   crmOrgTokenStorageKey: "CHAIBYTES_CRM_ORG_TOKEN",
   crmOrgIdentifierStorageKey: "CHAIBYTES_CRM_ORG_IDENTIFIER",
   crmOrgDataStorageKey: "CHAIBYTES_CRM_ORG_DATA",
+  crmUserDataStorageKey: "CHAIBYTES_CRM_USER_DATA",
 
   setCrmAccessToken(token: string) {
     localStorage.setItem("CHAIBYTES_CRM_ACCESS_TOKEN", token.trim());
@@ -667,11 +766,34 @@ export const api = {
     } else {
       localStorage.removeItem("CHAIBYTES_CRM_ORG_IDENTIFIER");
     }
-    localStorage.setItem("CHAIBYTES_CRM_ORG_DATA", JSON.stringify({
+    const user = asRecord(payload.user);
+    const currentUser = asRecord(payload.current_user);
+    const organizationData = asRecord(payload.organization);
+    const userOrganization = asRecord(user.organization);
+    const currentUserOrganization = asRecord(currentUser.organization);
+    const rawOrganizationType = asString(
+      organizationData.organization_type ?? organizationData.type ?? organizationData.org_type ??
+      payload.organization_type ?? payload.org_type ??
+      user.organization_type ?? user.org_type ?? userOrganization.organization_type ?? userOrganization.type ??
+      currentUser.organization_type ?? currentUser.org_type ?? currentUserOrganization.organization_type ?? currentUserOrganization.type,
+    ).trim();
+    const organization = {
       ...payload.organization,
+      organization_type: rawOrganizationType || organizationData.organization_type || organizationData.type,
+    };
+    localStorage.setItem("CHAIBYTES_CRM_ORG_DATA", JSON.stringify({
+      ...organization,
       org_token: orgToken || "",
       org_identifier: orgIdentifier || "",
     }));
+    const userData = {
+      id: user.id || user.user_id || currentUser.id || currentUser.user_id || payload.user_id || payload.current_user_id,
+      email: user.email || currentUser.email || payload.email,
+      full_name: user.full_name || user.name || currentUser.full_name || payload.full_name,
+      role: user.role || user.organization_role || currentUser.role || currentUser.organization_role || payload.role || payload.organization_role,
+      is_owner: user.is_owner ?? currentUser.is_owner ?? payload.is_owner,
+    };
+    localStorage.setItem("CHAIBYTES_CRM_USER_DATA", JSON.stringify(userData));
   },
 
   getCrmOrgToken() {
@@ -690,11 +812,35 @@ export const api = {
     }
   },
 
+  getCrmUserData() {
+    try {
+      return JSON.parse(localStorage.getItem("CHAIBYTES_CRM_USER_DATA") || "{}") as {
+        id?: string | number;
+        email?: string;
+        full_name?: string;
+        role?: string;
+        is_owner?: boolean;
+      };
+    } catch {
+      return {};
+    }
+  },
+
+  isTherapistOrganization() {
+    const organization = this.getCrmOrgData();
+    const type = asString(organization.organization_type ?? organization.type)
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, "_");
+    return type === "therapist" || type === "therapist_organization";
+  },
+
   clearCrmAuth() {
     localStorage.removeItem("CHAIBYTES_CRM_ACCESS_TOKEN");
     localStorage.removeItem("CHAIBYTES_CRM_ORG_TOKEN");
     localStorage.removeItem("CHAIBYTES_CRM_ORG_IDENTIFIER");
     localStorage.removeItem("CHAIBYTES_CRM_ORG_DATA");
+    localStorage.removeItem("CHAIBYTES_CRM_USER_DATA");
     localStorage.removeItem("CHAIBYTES_CRM_SUPERADMIN");
   },
 
@@ -725,7 +871,7 @@ export const api = {
     const payload: CrmAuthResponse = await res.json();
     const token = payload.access_token || payload.token;
     if (token) this.setCrmAccessToken(token);
-    this.setCrmOrgData(payload);
+    this.setCrmOrgData({ ...payload, email: payload.email || email });
     const superAdminStatus = isSuperAdminResponse(payload);
     if (superAdminStatus === undefined) localStorage.removeItem("CHAIBYTES_CRM_SUPERADMIN");
     else localStorage.setItem("CHAIBYTES_CRM_SUPERADMIN", String(superAdminStatus));
@@ -792,7 +938,7 @@ export const api = {
 
   async createPublicCrmLead(
     orgIdentifier: string,
-    lead: Pick<CrmLead, "name" | "email"> & Partial<Pick<CrmLead, "phone" | "source" | "notes">>,
+    lead: Pick<CrmLead, "name" | "email"> & Partial<Pick<CrmLead, "phone" | "source" | "notes" | "assigned_user_id">>,
   ): Promise<CrmLead> {
     const res = await fetch(`${BASE_URL}/crm/public/${encodeURIComponent(orgIdentifier)}/leads`, {
       method: "POST",
@@ -824,20 +970,158 @@ export const api = {
     return res.json();
   },
 
-  async getCrmLeads(filters: { search?: string; status?: string; source?: string; limit?: number; offset?: number } = {}): Promise<CrmLead[]> {
+  async getCrmLeads(filters: {
+    search?: string;
+    status?: string;
+    source?: string;
+    assigned_user_id?: string;
+    unassigned?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<CrmLead[]> {
+    return (await this.getCrmLeadPage(filters)).items;
+  },
+
+  async getCrmLeadPage(filters: {
+    search?: string;
+    status?: string;
+    source?: string;
+    assigned_user_id?: string;
+    unassigned?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<{ items: CrmLead[]; total: number }> {
+    if (filters.assigned_user_id && filters.unassigned) {
+      throw new Error("Choose either a therapist or unassigned leads, not both.");
+    }
     const params = new URLSearchParams();
     if (filters.search) params.set("search", filters.search);
     if (filters.status) params.set("status", filters.status);
     if (filters.source) params.set("source", filters.source);
+    if (filters.assigned_user_id) params.set("assigned_user_id", filters.assigned_user_id);
+    if (filters.unassigned) params.set("unassigned", "true");
     if (filters.limit) params.set("limit", String(filters.limit));
     if (filters.offset !== undefined) params.set("offset", String(filters.offset));
     const res = await bookingRequest(`/crm/leads?${params}`, "Could not load leads");
-    return normalizeList(await res.json());
+    const payload = await res.json() as CrmLead[] | CrmListResponse<CrmLead>;
+    const page = normalizeCrmList(payload);
+    return { items: page.items, total: page.total ?? page.items.length };
   },
 
   async getPendingBookings(offset: number, limit = 50): Promise<{ items: CrmLead[]; total: number }> {
     const res = await bookingRequest(`/crm/leads?pending_booking=true&limit=${limit}&offset=${offset}`, "Could not load booking requests");
     return res.json();
+  },
+
+  async getTherapistTeam(): Promise<TherapistTeam> {
+    const res = await bookingRequest("/team", "Could not load therapist team");
+    const payload = await res.json() as JsonRecord | TherapistTeamMember[];
+    const team = normalizeTherapistTeam(Array.isArray(payload) ? { members: payload } : payload);
+    if (!this.isTherapistOrganization()) {
+      localStorage.setItem(this.crmOrgDataStorageKey, JSON.stringify({
+        ...this.getCrmOrgData(),
+        organization_type: "therapist",
+      }));
+      window.dispatchEvent(new Event("crm-organization-updated"));
+    }
+    return team;
+  },
+
+  async getTeamInvitations(): Promise<TeamInvitation[]> {
+    const res = await bookingRequest("/team/invitations", "Could not load invitations");
+    const payload = await res.json() as TeamInvitation[] | CrmListResponse<TeamInvitation> | { invitations?: TeamInvitation[] };
+    const wrapped = payload as { items?: TeamInvitation[]; invitations?: TeamInvitation[] };
+    const rows = Array.isArray(payload)
+      ? payload
+      : Array.isArray(wrapped.items)
+        ? wrapped.items
+        : wrapped.invitations ?? [];
+    return rows.map(invitation => ({
+      id: String(invitation.id ?? (invitation as TeamInvitation & { invitation_id?: string }).invitation_id ?? ""),
+      email: invitation.email,
+      expires_at: invitation.expires_at,
+    })).filter(invitation => invitation.id && Date.parse(invitation.expires_at) > Date.now());
+  },
+
+  async inviteTherapist(email: string): Promise<{ email: string; expires_at: string; acceptance_url: string }> {
+    const res = await bookingRequest("/team/invitations", "Could not send invitation", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+    const invitation = await res.json() as { email?: string; expires_at?: string; acceptance_url?: string };
+    if (!invitation.acceptance_url || !invitation.email || !invitation.expires_at) {
+      throw new Error("The invitation response was incomplete. Refresh invitations before trying again.");
+    }
+    return {
+      email: invitation.email,
+      expires_at: invitation.expires_at,
+      acceptance_url: invitation.acceptance_url,
+    };
+  },
+
+  async revokeTeamInvitation(invitationId: string): Promise<void> {
+    await bookingRequest(`/team/invitations/${encodeURIComponent(invitationId)}`, "Could not revoke invitation", {
+      method: "DELETE",
+    });
+  },
+
+  async deactivateTherapist(userId: string): Promise<void> {
+    await bookingRequest(`/team/members/${encodeURIComponent(userId)}`, "Could not deactivate therapist", {
+      method: "DELETE",
+    });
+  },
+
+  async verifyTeamInvitation(token: string, signal?: AbortSignal): Promise<TeamInvitationVerification> {
+    const query = new URLSearchParams({ token });
+    const res = await fetch(`${BASE_URL}/team/invitations/verify?${query}`, {
+      signal, cache: "no-store", referrerPolicy: "no-referrer",
+    });
+    if (!res.ok) throw new CrmRequestError("Could not verify the invitation.", res.status);
+    const payload = await res.json() as TeamInvitationVerification & { organization?: { name?: string }; org_name?: string; invited_email?: string };
+    const invitation = {
+      organization_name: payload.organization_name || payload.organization?.name || payload.org_name || "",
+      email: payload.email || payload.invited_email || "",
+    };
+    if (!invitation.organization_name || !invitation.email) {
+      throw new Error("This invitation link is no longer valid.");
+    }
+    return invitation;
+  },
+
+  async acceptTeamInvitation(payload: {
+    token: string;
+    full_name: string;
+    phone_number: string;
+    password: string;
+  }, invitation: TeamInvitationVerification): Promise<CrmAuthResponse> {
+    const res = await fetch(`${BASE_URL}/team/invitations/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new CrmRequestError("Could not accept this invitation.", res.status);
+    const response = await res.json() as CrmAuthResponse;
+    const token = response.access_token || response.token;
+    if (!token) throw new Error("The invitation was accepted, but no sign-in token was returned.");
+    this.clearCrmAuth();
+    this.setCrmAccessToken(token);
+    this.setCrmOrgData({
+      ...response,
+      organization_type: "therapist",
+      organization: { name: invitation.organization_name, ...response.organization, organization_type: "therapist" },
+      user: {
+        ...response.current_user,
+        ...response.user,
+        email: invitation.email,
+        full_name: payload.full_name,
+        role: "therapist",
+        is_owner: false,
+      },
+    });
+    const superAdminStatus = isSuperAdminResponse(response);
+    if (superAdminStatus === undefined) localStorage.removeItem("CHAIBYTES_CRM_SUPERADMIN");
+    else localStorage.setItem("CHAIBYTES_CRM_SUPERADMIN", String(superAdminStatus));
+    return response;
   },
 
   async getBookingSettings(): Promise<BookingSettings | null> {
@@ -858,7 +1142,7 @@ export const api = {
     return res.json();
   },
 
-  async updateCrmLead(id: string, updates: Partial<Pick<CrmLead, "status" | "notes" | "name" | "email" | "phone" | "source">>): Promise<CrmLead> {
+  async updateCrmLead(id: string, updates: Partial<Pick<CrmLead, "status" | "notes" | "name" | "email" | "phone" | "source" | "assigned_user_id">>): Promise<CrmLead> {
     const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}`, "Could not update lead", {
       method: "PUT",
       body: JSON.stringify(updates),
@@ -924,21 +1208,17 @@ export const api = {
   },
 
   async triggerCrmLeadAutomations(id: string, trigger = "new_lead"): Promise<{ message: string }> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}/trigger-automations?trigger=${encodeURIComponent(trigger)}`), {
+    const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}/trigger-automations?trigger=${encodeURIComponent(trigger)}`, "Could not restart lead automations", {
       method: "POST",
-      headers: getCrmHeaders(),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to trigger automations"));
     return res.json();
   },
 
   async sendCrmLeadEmail(id: string, payload: { template_id: string; variables?: Record<string, any> }): Promise<CrmEmailMessage> {
-    const res = await fetch(getCrmUrl(`/crm/leads/${encodeURIComponent(id)}/send-email`), {
+    const res = await bookingRequest(`/crm/leads/${encodeURIComponent(id)}/send-email`, "Could not send lead email", {
       method: "POST",
-      headers: getCrmHeaders(),
       body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to send lead email"));
     return res.json();
   },
 
@@ -1029,8 +1309,7 @@ export const api = {
     if (filters.limit) params.set("limit", String(filters.limit));
     if (filters.offset) params.set("offset", String(filters.offset));
     const query = params.toString() ? `?${params.toString()}` : "";
-    const res = await fetch(getCrmUrl(`/crm/email-messages${query}`), { headers: getCrmHeaders() });
-    if (!res.ok) throw new Error(await getApiErrorMessage(res, "Failed to fetch CRM email messages"));
+    const res = await bookingRequest(`/crm/email-messages${query}`, "Could not load email messages");
     return normalizeList(await res.json());
   },
 

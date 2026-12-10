@@ -19,7 +19,7 @@ function windowError(window: WindowDraft) {
   return '';
 }
 
-export function WeeklyHours() {
+export function WeeklyHours({ readOnly = false }: { readOnly?: boolean }) {
   const [result, setResult] = useState<{ settings: BookingSettings | null } | null>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -35,7 +35,24 @@ export function WeeklyHours() {
 
   if (error) return <BookingError retry={() => { setError(''); setAttempt(value => value + 1); }}>{error}</BookingError>;
   if (!result) return <BookingSkeleton label="Loading weekly hours" />;
-  return <HoursForm initial={result.settings} />;
+  if (!readOnly) return <HoursForm initial={result.settings} />;
+  const settings = result.settings;
+  return <section className="booking-panel">
+    <div className="booking-panel-heading">
+      <CalendarRange size={22} aria-hidden="true" />
+      <div><h2>Organization schedule</h2><p>Your organization owner manages these hours.</p></div>
+    </div>
+    {!settings ? <p>Weekly hours haven’t been set.</p> : <>
+      <p>Time zone: {settings.timezone} · {settings.slot_duration_minutes}-minute sessions</p>
+      <dl>{weekdays.map((day, weekday) => {
+        const times = settings.weekly_hours.filter(window => window.weekday === weekday);
+        return <div key={day} className="booking-day">
+          <dt><strong>{day}</strong></dt>
+          <dd>{times.length ? times.map(window => `${window.start}–${window.end}`).join(', ') : 'Closed'}</dd>
+        </div>;
+      })}</dl>
+    </>}
+  </section>;
 }
 
 function HoursForm({ initial }: { initial: BookingSettings | null }) {

@@ -1,10 +1,11 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Poppins:wght@500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap');
 
 @import "tailwindcss";
+@import "./portal.css";
 
 @theme {
-  --font-sans: 'Inter', sans-serif;
-  --font-heading: 'Poppins', sans-serif;
+  --font-sans: 'Instrument Sans', system-ui, sans-serif;
+  --font-heading: 'Instrument Sans', system-ui, sans-serif;
   
   --color-bg-app: var(--bg-app);
   --color-surface-app: var(--surface-app);
@@ -32,18 +33,18 @@
   --brand-caramel: #c4915c;
   --brand-honey: #e0b383;
 
-  --bg-app: #f7efe4;
-  --surface-app: #fffaf2;
+  --bg-app: #faf9f7;
+  --surface-app: #ffffff;
   --primary-app: var(--brand-espresso);
   --accent-app: #895027;
   --success-app: #2e663c;
   --warning-app: #805016;
   --danger-app: #9e2c32;
-  --text-primary: #351b10;
-  --text-secondary: #664b3b;
-  --border-app: #d6beaa;
-  --sidebar-app: var(--brand-parchment);
-  --hover-app: #f0e0cf;
+  --text-primary: #271e19;
+  --text-secondary: #65574e;
+  --border-app: #e6ded5;
+  --sidebar-app: #ffffff;
+  --hover-app: #f3ece4;
   --gradient-start: var(--primary-app);
   --gradient-end: var(--accent-app);
   --action-text: var(--surface-app);

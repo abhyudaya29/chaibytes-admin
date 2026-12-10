@@ -7,6 +7,7 @@ export const navPaths: Record<string, string> = {
   Clients: '/clients',
   Assets: '/assets',
   Settings: '/settings',
+  'Team settings': '/settings/team',
   'Email Overview': '/email',
   'Email Templates': '/email/templates',
   'Email Activity': '/email/activity',

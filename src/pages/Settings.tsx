@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useChai } from '../context/ChaiContext';
-import { Sun, Moon, Key, Bell, Cpu, Save } from 'lucide-react';
+import { Sun, Moon, Key, Bell, Cpu, Save, Users } from 'lucide-react';
 import { api } from '../services/api';
+import { BookingLink } from '../components/booking/BookingUI';
 import type { CrmEmailConfig } from '../services/api';
 
 export const Settings: React.FC = () => {
@@ -77,9 +78,14 @@ export const Settings: React.FC = () => {
   return (
     <div className="space-y-8 max-w-3xl">
       {/* Header */}
-      <div>
-        <h1 className="text-xl font-bold font-heading text-text-primary">Settings</h1>
-        <p className="text-xs text-text-secondary">Configure account details, API access, email configuration, and notifications</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-semibold tracking-tight text-text-primary">Settings</h1>
+          <p className="mt-1 text-sm text-text-secondary">Manage your account, email setup, and notifications.</p>
+        </div>
+        <BookingLink to="/settings/team" className="portal-button">
+          <Users size={17} aria-hidden="true" /> Teams
+        </BookingLink>
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">

@@ -12,12 +12,25 @@ interface LeadBookingProps {
   lead: CrmLead;
   calendar: GoogleCalendarStatus | null;
   onLeadChange: (lead: CrmLead) => void;
+  calendarMemberName?: string;
+  canConnectCalendar?: boolean;
   queue?: boolean;
+  disabled?: boolean;
   onPeek?: () => void;
   onBusyChange?: (busy: boolean) => void;
 }
 
-export function LeadBooking({ lead, calendar, onLeadChange, queue, onPeek, onBusyChange }: LeadBookingProps) {
+export function LeadBooking({
+  lead,
+  calendar,
+  onLeadChange,
+  calendarMemberName,
+  canConnectCalendar = true,
+  queue,
+  disabled = false,
+  onPeek,
+  onBusyChange,
+}: LeadBookingProps) {
   const { addToast } = useChai();
   const [booking, setBooking] = useState<GoogleCalendarBooking | null>(null);
   const [loading, setLoading] = useState(true);
@@ -32,6 +45,7 @@ export function LeadBooking({ lead, calendar, onLeadChange, queue, onPeek, onBus
   const expiry = lead.booking_hold_until;
   const canConfirm = Boolean(calendar?.connected && calendar.availability_authorized);
   const connectLabel = calendar?.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar';
+  const calendarPath = api.isTherapistOrganization() ? '/settings/team' : '/bookings/calendar';
 
   useEffect(() => {
     let current = true;
@@ -60,7 +74,7 @@ export function LeadBooking({ lead, calendar, onLeadChange, queue, onPeek, onBus
   }
 
   async function mutate(kind: NonNullable<typeof action>, payload?: CreateGoogleCalendarBookingPayload) {
-    if (locked.current) return;
+    if (locked.current || disabled) return;
     locked.current = true;
     setAction(kind);
     onBusyChange?.(true);
@@ -86,12 +100,11 @@ export function LeadBooking({ lead, calendar, onLeadChange, queue, onPeek, onBus
       setDecision(null);
     } catch (error) {
       setActionError(bookingError(error, 'Could not save the booking.'));
-      if (error instanceof CrmRequestError && error.status === 409 && kind === 'confirm') {
+      if (error instanceof CrmRequestError && error.status === 409) {
         try {
           const [currentLead, currentBooking] = await Promise.all([api.getCrmLead(lead.id), api.getCrmLeadBooking(lead.id)]);
           setBooking(currentBooking);
           onLeadChange(currentLead);
-          if (currentBooking) setActionError('');
         } catch {
           // Keep the original error visible for retry.
         }
@@ -103,6 +116,7 @@ export function LeadBooking({ lead, calendar, onLeadChange, queue, onPeek, onBus
     }
   }
 
+  const busy = Boolean(action) || disabled;
   const closed = lead.status === 'lost' || lead.status === 'closed';
   const bookedRange = booking && formatBookingRange(booking.start_time, booking.end_time, booking.timezone);
   const requestRange = lead.requested_start_time && lead.requested_end_time
@@ -130,55 +144,54 @@ export function LeadBooking({ lead, calendar, onLeadChange, queue, onPeek, onBus
         </div>
       </div>}
       {booking && requestRange && <details className="booking-meta">
-        <summary>Original request and event details</summary>
+        <summary>Original request</summary>
         <p>{requestRange} · {lead.requested_timezone}</p>
-        <p>Google event ID <code>{booking.google_event_id}</code></p>
-      </details>}
-      {booking && !requestRange && <details className="booking-meta">
-        <summary>Google event details</summary>
-        <p>Google event ID <code>{booking.google_event_id}</code></p>
       </details>}
       {held && <p>Confirm this time to create a Google Meet link and invite {lead.email}.</p>}
       {lead.status === 'booked' && !booking && <p>This lead has no linked calendar event. Refresh to check again.</p>}
       {!closed && (held || showManual || booking) && calendar && (!calendar.connected || (!booking && !calendar.availability_authorized)) && (
         <div className="booking-notice">
-          <p>{calendar.connected ? 'Google Calendar needs permission to check for busy times.' : 'Connect your organization’s Google Calendar to manage bookings.'}</p>
-          <BookingLink to="/bookings/calendar" className="booking-button">{connectLabel}</BookingLink>
+          <p>{canConnectCalendar
+            ? calendar.connected
+              ? 'Google Calendar needs permission to check for busy times.'
+              : 'Connect your Google Calendar to manage bookings.'
+            : `${calendarMemberName || 'The assigned therapist'} needs a connected Google Calendar with booking permissions.`}</p>
+          {canConnectCalendar && <BookingLink to={calendarPath} className="booking-button">{connectLabel}</BookingLink>}
         </div>
       )}
       {actionError && !decision && <BookingError>{actionError}</BookingError>}
       {held && <div className="booking-actions">
-        <button type="button" className="booking-button booking-primary" disabled={Boolean(action) || !canConfirm} onClick={() => void mutate('confirm')}>
+        <button type="button" className="booking-button booking-primary" disabled={busy || !canConfirm} onClick={() => void mutate('confirm')}>
           {action === 'confirm' ? 'Confirming…' : 'Confirm booking'}
         </button>
-        <button type="button" className="booking-button booking-danger" disabled={Boolean(action)} onClick={() => { setActionError(''); setDecision('decline'); }}>Decline request</button>
+        <button type="button" className="booking-button booking-danger" disabled={busy} onClick={() => { setActionError(''); setDecision('decline'); }}>Decline request</button>
       </div>}
       {booking && <div className="booking-actions">
         {meet && <a className="booking-button booking-primary" href={meet} target="_blank" rel="noreferrer"><Video size={16} /> Join Google Meet</a>}
         {calendarEvent && <a className="booking-button" href={calendarEvent} target="_blank" rel="noreferrer"><ExternalLink size={16} /> Open in Calendar</a>}
-        {!editing && <button type="button" className="booking-button" disabled={Boolean(action) || !canEdit} onClick={() => { setActionError(''); setEditing(true); }}>Reschedule</button>}
-        <button type="button" className="booking-button booking-danger" disabled={Boolean(action) || !calendar?.connected} onClick={() => { setActionError(''); setDecision('cancel'); }}>Cancel booking</button>
+        {!editing && <button type="button" className="booking-button" disabled={busy || !canEdit} onClick={() => { setActionError(''); setEditing(true); }}>Reschedule</button>}
+        <button type="button" className="booking-button booking-danger" disabled={busy || !calendar?.connected} onClick={() => { setActionError(''); setDecision('cancel'); }}>Cancel booking</button>
       </div>}
-      {showManual && !editing && <button type="button" className="booking-button booking-primary" disabled={Boolean(action) || !canEdit} onClick={() => { setActionError(''); setEditing(true); }}>Schedule booking</button>}
+      {showManual && !editing && <button type="button" className="booking-button booking-primary" disabled={busy || !canEdit} onClick={() => { setActionError(''); setEditing(true); }}>Schedule booking</button>}
       {editing && (booking || showManual) && <ManualBooking
-        booking={booking} preferredZone={lead.requested_timezone} busy={Boolean(action)} canSave={canEdit}
+        booking={booking} preferredZone={lead.requested_timezone} busy={busy} canSave={canEdit}
         onCancel={() => { setEditing(false); setActionError(''); }} onSave={payload => void mutate('save', payload)}
       />}
       {!booking && !held && closed && !requestRange && <p>This lead is closed.</p>}
-      {onPeek && <button type="button" className="booking-button" disabled={Boolean(action)} onClick={onPeek}>Refresh request details</button>}
+      {onPeek && <button type="button" className="booking-button" disabled={busy} onClick={onPeek}>Refresh request details</button>}
       {decision && <BookingDialog
         title={decision === 'decline' ? 'Decline this request?' : 'Cancel this booking?'}
-        busy={Boolean(action)} onClose={() => { setDecision(null); setActionError(''); }}
+        busy={busy} onClose={() => { setDecision(null); setActionError(''); }}
       >
         <p>{decision === 'decline'
           ? `Release ${requestRange} and mark the lead as lost.`
           : `Remove the Google Calendar event for ${bookedRange} and return the lead to Contacted.`}</p>
         {actionError && <BookingError>{actionError}</BookingError>}
         <div className="booking-actions">
-          <button type="button" autoFocus className="booking-button" disabled={Boolean(action)} onClick={() => { setDecision(null); setActionError(''); }}>
+          <button type="button" autoFocus className="booking-button" disabled={busy} onClick={() => { setDecision(null); setActionError(''); }}>
             {decision === 'decline' ? 'Keep request' : 'Keep booking'}
           </button>
-          <button type="button" className="booking-button booking-danger" disabled={Boolean(action)} onClick={() => void mutate(decision)}>
+          <button type="button" className="booking-button booking-danger" disabled={busy} onClick={() => void mutate(decision)}>
             {action ? 'Saving…' : decision === 'decline' ? 'Decline request' : 'Cancel booking'}
           </button>
         </div>

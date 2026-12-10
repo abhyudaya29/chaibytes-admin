@@ -1,4 +1,4 @@
-import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Clock3,
   Mail,
   Phone,
@@ -28,18 +29,20 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { api } from '../services/api';
+import { api, CrmRequestError } from '../services/api';
 import type {
   CrmEmailMessage,
   CrmEmailTemplate,
   CrmLead,
   CrmLeadStatus,
+  TherapistTeam,
 } from '../services/api';
 import { useChai } from '../context/ChaiContext';
 import { BookingError, BookingLink, BookingSkeleton } from '../components/booking/BookingUI';
 import { LeadBooking } from '../components/booking/LeadBooking';
 import { useCalendarStatus } from '../components/booking/useCalendarStatus';
 import { useActiveHold } from '../components/booking/useActiveHold';
+import { assigneeLabel, getBookingMember, getMemberCalendar, isTeamOwner } from '../utils/therapistTeam';
 
 const statuses: CrmLeadStatus[] = ['new', 'contacted', 'booked', 'closed', 'lost'];
 
@@ -51,7 +54,7 @@ const statusMeta: Record<CrmLeadStatus, { label: string; dot: string; chart: str
   lost: { label: 'Lost', dot: 'bg-red-500', chart: '#ef4444' },
 };
 
-const sourceOptions = ['manual', 'lead_form', 'booking', 'newsletter', 'contact_page', 'landing_page'];
+const sourceOptions = ['manual', 'lead_form', 'booking', 'newsletter', 'contact_page', 'landing_page', 'landing_website'];
 const pageSize = 50;
 
 const sourceLabel = (source: string) => source.replaceAll('_', ' ');
@@ -60,7 +63,7 @@ const focusRing =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-app/50 focus-visible:ring-offset-2 focus-visible:ring-offset-surface-app';
 
 const controlCls =
-  'w-full rounded-lg border border-border-app bg-surface-app px-3 py-2.5 text-sm text-text-primary shadow-sm outline-none transition placeholder:text-text-secondary/60 focus:border-primary-app focus:ring-2 focus:ring-primary-app/20';
+  'min-h-11 w-full rounded-lg border border-border-app bg-surface-app px-3 py-2.5 text-sm text-text-primary shadow-sm outline-none transition placeholder:text-text-secondary/60 focus:border-primary-app focus:ring-2 focus:ring-primary-app/20';
 
 export const Leads: React.FC = () => {
   const { addToast } = useChai();
@@ -72,11 +75,21 @@ export const Leads: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
+  const [teamFilter, setTeamFilter] = useState('');
+  const [team, setTeam] = useState<TherapistTeam | null>(null);
+  const [teamError, setTeamError] = useState('');
+  const [teamAttempt, setTeamAttempt] = useState(0);
+  const [listError, setListError] = useState('');
+  const [listRevision, setListRevision] = useState(0);
+  const [assigning, setAssigning] = useState(false);
+  const [assignmentError, setAssignmentError] = useState('');
+  const assignmentLock = useRef(false);
   const [offset, setOffset] = useState(0);
   const [emailMessages, setEmailMessages] = useState<CrmEmailMessage[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [loading, setLoading] = useState(true);
+  const [totalCount, setTotalCount] = useState(0);
   const [detailError, setDetailError] = useState('');
   const [bookingBusy, setBookingBusy] = useState(false);
   const detailSequence = useRef(0);
@@ -89,10 +102,22 @@ export const Leads: React.FC = () => {
     notes: '',
   });
 
+  const therapistOrganization = api.isTherapistOrganization();
+  const isOwner = isTeamOwner(team);
+  const assignableMembers = team?.members.filter(member => member.is_active) ?? [];
+
   const activeLeads = leads.filter(lead => lead.status !== 'closed' && lead.status !== 'lost').length;
   const bookedLeads = leads.filter(lead => lead.status === 'booked').length;
   const conversionRate = leads.length ? Math.round((bookedLeads / leads.length) * 100) : 0;
-  const hasFilters = Boolean(search || statusFilter || sourceFilter);
+  const hasFilters = Boolean(search || statusFilter || sourceFilter || teamFilter);
+  const teamQuery = useMemo(
+    () => teamFilter === 'unassigned'
+      ? { unassigned: true }
+      : teamFilter
+        ? { assigned_user_id: teamFilter }
+        : {},
+    [teamFilter],
+  );
 
   const leadsByStatus = useMemo(
     () =>
@@ -128,44 +153,41 @@ export const Leads: React.FC = () => {
     [leads],
   );
 
-  const loadLeads = async () => {
+  const loadLeads = () => {
     setLoading(true);
-    try {
-      const rows = await api.getCrmLeads({
-        search,
-        status: statusFilter,
-        source: sourceFilter,
-        limit: pageSize,
-        offset,
-      });
-      setLeads(rows);
-    } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to load leads', 'error');
-    } finally {
-      setLoading(false);
-    }
+    setListRevision(revision => revision + 1);
   };
-
-  const handleLoadError = useEffectEvent((error: unknown) => {
-    addToast(error instanceof Error ? error.message : 'Failed to load leads', 'error');
-  });
 
   useEffect(() => {
     let cancelled = false;
     const timeout = window.setTimeout(() => {
+      setListError('');
       api
-        .getCrmLeads({
+        .getCrmLeadPage({
           search,
           status: statusFilter,
           source: sourceFilter,
+          ...teamQuery,
           limit: pageSize,
           offset,
         })
-        .then(rows => {
+        .then(page => {
           if (cancelled) return;
-          setLeads(rows);
+          if (offset > 0 && offset >= page.total) {
+            setOffset(Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize));
+            return;
+          }
+          setLeads(page.items);
+          setTotalCount(page.total);
         })
-        .catch(handleLoadError)
+        .catch(error => {
+          if (cancelled) return;
+          setLeads([]);
+          setTotalCount(0);
+          setListError(error instanceof CrmRequestError && error.status === 403
+            ? 'You do not have access to this lead queue.'
+            : error instanceof Error ? error.message : 'Could not load leads.');
+        })
         .finally(() => {
           if (!cancelled) setLoading(false);
         });
@@ -175,7 +197,18 @@ export const Leads: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [search, statusFilter, sourceFilter, offset]);
+  }, [search, statusFilter, sourceFilter, teamQuery, offset, listRevision]);
+
+  useEffect(() => {
+    if (!therapistOrganization) return;
+    let active = true;
+    api.getTherapistTeam().then(value => {
+      if (active) setTeam(value);
+    }).catch(error => {
+      if (active) setTeamError(error instanceof Error ? error.message : 'Could not load team members.');
+    });
+    return () => { active = false; };
+  }, [therapistOrganization, teamAttempt]);
 
   useEffect(() => {
     api.getCrmTemplates(false).then(setTemplates).catch(() => setTemplates([]));
@@ -194,7 +227,7 @@ export const Leads: React.FC = () => {
     event.preventDefault();
     try {
       const created = await api.createCrmLead(form);
-      setLeads(prev => [created, ...prev]);
+      loadLeads();
       setForm({ name: '', email: '', phone: '', source: 'manual', status: 'new', notes: '' });
       setNewLeadOpen(false);
       addToast('Lead created. Follow-up automations started.', 'success');
@@ -211,7 +244,7 @@ export const Leads: React.FC = () => {
       setSelectedLead(current => current?.id === updated.id ? updated : current);
       addToast('Lead updated', 'success');
     } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to update lead', 'error');
+      handleLeadActionError(lead.id, error, 'Could not update the lead.');
     }
   };
 
@@ -220,31 +253,73 @@ export const Leads: React.FC = () => {
     setSelectedLead(current => current?.id === updated.id ? updated : current);
   };
 
-  const inspectLead = async (lead: CrmLead) => {
+  const inspectLead = async (lead: CrmLead, preserveAssignmentError = false) => {
     const sequence = ++detailSequence.current;
     setSelectedLead(lead);
     setDrawerOpen(true);
     setEmailMessages([]);
     setSelectedTemplateId('');
     setDetailError('');
+    if (!preserveAssignmentError) setAssignmentError('');
     setDetailLoading(true);
-    api.getCrmEmailMessages({ lead_id: lead.id, status: 'sent', limit: 100, offset: 0 })
-      .then(messages => {
-        if (detailSequence.current === sequence) setEmailMessages(messages);
-      })
-      .catch(() => {});
     try {
       const detail = await api.getCrmLead(lead.id);
-      if (detailSequence.current === sequence) setSelectedLead(detail);
+      if (detailSequence.current !== sequence) return;
+      setSelectedLead(detail);
+      api.getCrmEmailMessages({ lead_id: detail.id, status: 'sent', limit: 100, offset: 0 })
+        .then(messages => { if (detailSequence.current === sequence) setEmailMessages(messages); })
+        .catch(() => {});
     } catch (error) {
-      if (detailSequence.current === sequence) setDetailError(error instanceof Error ? error.message : 'Could not load this lead.');
+      if (detailSequence.current === sequence) {
+        const denied = error instanceof CrmRequestError && [403, 404].includes(error.status);
+        setDetailError(denied ? 'This lead is no longer available to your account.'
+          : error instanceof Error ? error.message : 'Could not load this lead.');
+        if (denied) loadLeads();
+      }
     } finally {
       if (detailSequence.current === sequence) setDetailLoading(false);
     }
   };
 
+  const changeAssignee = async (assigned_user_id: string | null) => {
+    if (!selectedLead || !isOwner || assignmentLock.current || bookingBusy || detailError || detailLoading) return;
+    assignmentLock.current = true;
+    setAssigning(true);
+    setAssignmentError('');
+    try {
+      const updated = await api.updateCrmLead(selectedLead.id, { assigned_user_id });
+      applyLead(updated);
+      loadLeads();
+      addToast(assigned_user_id === null ? 'Assignment cleared' : 'Therapist assigned', 'success');
+    } catch (error) {
+      setAssignmentError(error instanceof CrmRequestError && error.status === 403
+        ? 'Only the organization owner can change the assignment.'
+        : error instanceof Error ? error.message : 'Could not change the assignment.');
+      if (error instanceof CrmRequestError && [404, 409].includes(error.status)) {
+        loadLeads();
+        await inspectLead(selectedLead, true);
+      }
+    } finally {
+      setAssigning(false);
+      assignmentLock.current = false;
+    }
+  };
+
+  const handleLeadActionError = (leadId: string, error: unknown, fallback: string) => {
+    if (error instanceof CrmRequestError && error.status === 404) {
+      loadLeads();
+      if (selectedLead?.id === leadId) {
+        setEmailMessages([]);
+        setDetailError('This lead is no longer available to your account.');
+      }
+      return;
+    }
+    addToast(error instanceof Error ? error.message : fallback, 'error');
+  };
+
   const sendTemplate = async () => {
-    if (!selectedLead || !selectedTemplateId) return;
+    if (!selectedLead || !selectedTemplateId || detailError || detailLoading) return;
+    const sequence = detailSequence.current;
     try {
       await api.sendCrmLeadEmail(selectedLead.id, { template_id: selectedTemplateId });
       addToast('Email queued for lead', 'success');
@@ -254,19 +329,19 @@ export const Leads: React.FC = () => {
         limit: 100,
         offset: 0,
       });
-      setEmailMessages(messages);
+      if (detailSequence.current === sequence) setEmailMessages(messages);
     } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to send email', 'error');
+      handleLeadActionError(selectedLead.id, error, 'Could not send the email.');
     }
   };
 
   const retriggerAutomations = async () => {
-    if (!selectedLead) return;
+    if (!selectedLead || detailError || detailLoading) return;
     try {
       await api.triggerCrmLeadAutomations(selectedLead.id, 'new_lead');
       addToast('Follow-up automations restarted', 'success');
     } catch (error) {
-      addToast(error instanceof Error ? error.message : 'Failed to trigger automations', 'error');
+      handleLeadActionError(selectedLead.id, error, 'Could not restart automations.');
     }
   };
 
@@ -277,9 +352,11 @@ export const Leads: React.FC = () => {
   };
 
   const clearFilters = () => {
+    setLoading(true);
     setSearch('');
     setStatusFilter('');
     setSourceFilter('');
+    setTeamFilter('');
     setOffset(0);
   };
 
@@ -288,9 +365,11 @@ export const Leads: React.FC = () => {
       {/* Header */}
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="font-heading text-2xl font-bold tracking-tight text-text-primary">Leads</h1>
+          <h1 className="font-heading text-2xl font-bold tracking-tight text-text-primary">{therapistOrganization ? 'Lead inbox' : 'Leads'}</h1>
           <p className="mt-1.5 max-w-xl text-sm leading-6 text-text-secondary">
-            Review inquiries, follow up with leads, and manage their bookings.
+            {therapistOrganization && team && !isOwner
+              ? 'Review your assigned leads and manage their bookings.'
+              : 'Review inquiries, follow up with leads, and manage their bookings.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -315,12 +394,12 @@ export const Leads: React.FC = () => {
       </section>
 
       {/* Stats */}
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border-app bg-border-app shadow-sm sm:grid-cols-4">
-        <Stat label="Leads on this page" value={String(leads.length)} />
+      {!therapistOrganization && <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border-app bg-border-app shadow-sm sm:grid-cols-4">
+        <Stat label="Leads in view" value={String(totalCount)} />
         <Stat label="Active" value={String(activeLeads)} />
         <Stat label="Booked" value={String(bookedLeads)} />
         <Stat label="Booking rate" value={`${conversionRate}%`} />
-      </dl>
+      </dl>}
 
       {/* Filters */}
       <div className="space-y-2">
@@ -371,6 +450,22 @@ export const Leads: React.FC = () => {
             ]}
             className="lg:w-44"
           />
+          {therapistOrganization && isOwner && <select
+            aria-label="Filter by therapist"
+            className={`${controlCls} lg:w-56`}
+            value={teamFilter}
+            onChange={event => {
+              setLoading(true);
+              setTeamFilter(event.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">All organization leads</option>
+            <option value="unassigned">Unassigned leads</option>
+            {(team?.members ?? []).map(member => <option key={member.user_id} value={member.user_id}>
+              {member.full_name}{member.is_active ? '' : ' (inactive)'}
+            </option>)}
+          </select>}
           {hasFilters && (
             <SecondaryButton onClick={clearFilters}>
               <X className="h-4 w-4" />
@@ -378,19 +473,31 @@ export const Leads: React.FC = () => {
             </SecondaryButton>
           )}
         </div>
-        <p className="px-0.5 text-xs text-text-secondary" aria-live="polite">
-          {hasFilters
-            ? `${leads.length} ${leads.length === 1 ? 'lead matches' : 'leads match'} your filters`
-            : leads.length
-              ? `Showing ${leads.length} ${leads.length === 1 ? 'lead' : 'leads'}`
-              : loading
-                ? 'Loading leads…'
-                : 'No leads yet. Add your first lead to get started.'}
+        <p className="px-0.5 text-sm text-text-secondary" aria-live="polite">
+          {loading ? 'Loading leads…' : !listError && (
+            `${totalCount} ${totalCount === 1 ? 'lead' : 'leads'}${hasFilters ? (totalCount === 1 ? ' matches your filters' : ' match your filters') : ''}`
+          )}
         </p>
       </div>
 
-      {/* Pipeline board */}
-      <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-3">
+      {teamError && <div className="booking-ui"><BookingError retry={() => { setTeamError(''); setTeamAttempt(value => value + 1); }}>{teamError}</BookingError></div>}
+      {listError ? <div className="booking-ui"><BookingError retry={loadLeads}>{listError}</BookingError></div>
+        : therapistOrganization ? <section aria-label="Lead inbox results" className="booking-ui booking-panel lead-inbox-results" aria-busy={loading}>
+          {loading ? <BookingSkeleton label="Loading leads" /> : !leads.length ? <div className="booking-empty">
+            <h2>{hasFilters ? 'No matching leads' : 'No leads yet'}</h2>
+            <p>{hasFilters ? 'Change your filters to see more leads.' : 'New inquiries will appear here as they come in.'}</p>
+          </div> : <ul>
+            {leads.map(lead => <li key={lead.id}>
+              <button type="button" className="lead-inbox-row" onClick={() => void inspectLead(lead)}>
+                <Avatar name={lead.name} />
+                <span className="lead-inbox-person"><strong>{lead.name}</strong><span>{lead.email}</span></span>
+                <span className="lead-inbox-assignee">{assigneeLabel(lead, team)}</span>
+                <span className="lead-inbox-status"><span className={statusMeta[lead.status]?.dot} aria-hidden="true" />{statusMeta[lead.status]?.label ?? lead.status}</span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            </li>)}
+          </ul>}
+        </section> : <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-3">
         {statuses.map(status => {
           const stageLeads = leadsByStatus[status];
           const meta = statusMeta[status];
@@ -439,12 +546,12 @@ export const Leads: React.FC = () => {
             </section>
           );
         })}
-      </div>
+      </div>}
 
       {/* Pagination */}
-      <div className="flex flex-col gap-3 border-t border-border-app pt-4 sm:flex-row sm:items-center sm:justify-between">
+      {!listError && (!therapistOrganization || totalCount > pageSize || offset > 0) && <div className="flex flex-col gap-3 border-t border-border-app pt-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-text-secondary">
-          {leads.length ? `Leads ${offset + 1} to ${offset + leads.length}` : 'No leads on this page'}
+          {leads.length ? `Leads ${offset + 1} to ${offset + leads.length} of ${totalCount}` : 'No leads on this page'}
         </p>
         <div className="flex gap-2">
           <SecondaryButton
@@ -458,7 +565,7 @@ export const Leads: React.FC = () => {
             Previous
           </SecondaryButton>
           <SecondaryButton
-            disabled={leads.length < pageSize || loading}
+            disabled={offset + pageSize >= totalCount || loading}
             onClick={() => {
               setLoading(true);
               setOffset(current => current + pageSize);
@@ -468,7 +575,7 @@ export const Leads: React.FC = () => {
             <ArrowRight className="h-4 w-4" />
           </SecondaryButton>
         </div>
-      </div>
+      </div>}
 
       {/* Lead drawer */}
       {drawerOpen && selectedLead && (
@@ -479,16 +586,24 @@ export const Leads: React.FC = () => {
           onLeadChange={applyLead}
           bookingBusy={bookingBusy}
           onBookingBusyChange={setBookingBusy}
+          assigning={assigning}
+          assignmentError={assignmentError}
+          therapistOrganization={therapistOrganization}
           selectedLead={selectedLead}
+          team={therapistOrganization ? team : null}
+          isOwner={isOwner}
+          assignedTherapist={assigneeLabel(selectedLead, team)}
+          assignableMembers={assignableMembers}
           templates={templates}
           selectedTemplateId={selectedTemplateId}
           setSelectedTemplateId={setSelectedTemplateId}
           emailMessages={emailMessages}
           detailLoading={detailLoading}
-          onClose={() => setDrawerOpen(false)}
+          onClose={() => { detailSequence.current++; setDrawerOpen(false); }}
           onStatusChange={status => updateLead(selectedLead, { status })}
+          onAssigneeChange={changeAssignee}
           onNotesChange={notes => setSelectedLead({ ...selectedLead, notes })}
-          onNotesBlur={() => updateLead(selectedLead, { notes: selectedLead.notes || '' })}
+          onNotesBlur={() => { if (leads.find(lead => lead.id === selectedLead.id)?.notes !== selectedLead.notes) void updateLead(selectedLead, { notes: selectedLead.notes || '' }); }}
           onSendTemplate={sendTemplate}
           onRetrigger={retriggerAutomations}
         />
@@ -563,7 +678,7 @@ export const Leads: React.FC = () => {
         </ModalShell>
       )}
 
-      <details className="rounded-xl border border-border-app bg-surface-app p-4">
+      {!therapistOrganization && <details className="rounded-xl border border-border-app bg-surface-app p-4">
         <summary className="cursor-pointer text-sm font-semibold">Pipeline analytics for this page</summary>
         <div className="mt-3">
         <Card>
@@ -611,7 +726,7 @@ export const Leads: React.FC = () => {
         </Card>
 
         </div>
-      </details>
+      </details>}
     </div>
   );
 };
@@ -689,6 +804,13 @@ const LeadCard = ({
 
 const LeadInspector = ({
   selectedLead,
+  team,
+  isOwner,
+  assignedTherapist,
+  assigning,
+  assignmentError,
+  therapistOrganization,
+  assignableMembers,
   templates,
   selectedTemplateId,
   setSelectedTemplateId,
@@ -696,6 +818,7 @@ const LeadInspector = ({
   detailLoading,
   onClose,
   onStatusChange,
+  onAssigneeChange,
   onNotesChange,
   onNotesBlur,
   detailError,
@@ -707,6 +830,13 @@ const LeadInspector = ({
   onRetrigger,
 }: {
   selectedLead: CrmLead;
+  team: TherapistTeam | null;
+  isOwner: boolean;
+  assignedTherapist: string;
+  assigning: boolean;
+  assignmentError: string;
+  therapistOrganization: boolean;
+  assignableMembers: TherapistTeam['members'];
   templates: CrmEmailTemplate[];
   selectedTemplateId: string;
   setSelectedTemplateId: (value: string) => void;
@@ -714,6 +844,7 @@ const LeadInspector = ({
   detailLoading: boolean;
   onClose: () => void;
   onStatusChange: (status: CrmLeadStatus) => void;
+  onAssigneeChange: (userId: string | null) => void;
   onNotesChange: (notes: string) => void;
   onNotesBlur: () => void;
   detailError: string;
@@ -727,6 +858,10 @@ const LeadInspector = ({
   const calendar = useCalendarStatus();
   const held = useActiveHold(selectedLead);
   const dialog = useRef<HTMLDialogElement>(null);
+  const assignedMember = getBookingMember(selectedLead, team);
+  const calendarForLead = therapistOrganization ? getMemberCalendar(assignedMember, calendar.calendar) : calendar.calendar;
+  const canConnectLeadCalendar = !therapistOrganization || Boolean(assignedMember?.is_current_user);
+  const busy = bookingBusy || assigning;
 
   useEffect(() => {
     const node = dialog.current;
@@ -739,115 +874,136 @@ const LeadInspector = ({
   }, []);
 
   return (
-    <dialog ref={dialog} aria-label={`${selectedLead.name} profile`}
-      onCancel={event => { event.preventDefault(); if (!bookingBusy) onClose(); }}
+    <dialog ref={dialog} aria-label={detailError || detailLoading ? 'Lead profile' : `${selectedLead.name} profile`}
+      onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
       className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-lg border-l border-border-app bg-surface-app text-text-primary backdrop:bg-black/55">
       <aside className="flex h-full flex-col">
         <div className="flex items-start justify-between gap-3 border-b border-border-app px-6 py-5">
           <div className="flex min-w-0 items-center gap-3">
-            <Avatar name={selectedLead.name} large />
+            {!detailLoading && !detailError && <Avatar name={selectedLead.name} large />}
             <div className="min-w-0">
-              <h2 className="truncate text-base font-semibold text-text-primary">{selectedLead.name}</h2>
+              <h2 className="truncate text-base font-semibold text-text-primary">{detailLoading || detailError ? 'Lead profile' : selectedLead.name}</h2>
               <p className="mt-0.5 text-xs capitalize text-text-secondary">
-                From {sourceLabel(selectedLead.source)}
+                {!detailLoading && !detailError && `From ${sourceLabel(selectedLead.source)}`}
               </p>
             </div>
           </div>
-          <IconButton label="Close lead profile" onClick={() => { if (!bookingBusy) onClose(); }}>
+          <IconButton label="Close lead profile" onClick={() => { if (!busy) onClose(); }}>
             <X className="h-4 w-4" />
           </IconButton>
         </div>
 
-        <div className="flex-1 space-y-7 overflow-y-auto px-6 py-6">
-          <ul className="space-y-2.5">
-            <ContactRow icon={<Mail />} value={selectedLead.email} />
-            {selectedLead.phone && <ContactRow icon={<Phone />} value={selectedLead.phone} />}
-            <ContactRow icon={<Clock3 />} value={`Added ${new Date(selectedLead.created_at).toLocaleString()}`} />
-          </ul>
-
-          <div className="booking-ui space-y-3">
-            {detailError ? <BookingError retry={onRetry}>{detailError}</BookingError>
-              : detailLoading ? <BookingSkeleton label="Loading lead details" />
+        <div className="flex-1 space-y-7 overflow-y-auto overscroll-contain px-4 py-6 sm:px-6">
+          {detailError ? <div className="booking-ui"><BookingError retry={onRetry}>{detailError}</BookingError></div>
+            : detailLoading ? <div className="booking-ui"><BookingSkeleton label="Loading lead details" /></div>
               : <>
-                {calendar.error && <BookingError retry={calendar.retry}>{calendar.error}</BookingError>}
-                <LeadBooking lead={selectedLead} calendar={calendar.calendar} onLeadChange={onLeadChange} onBusyChange={onBookingBusyChange} />
-              </>}
-          </div>
-
-          <Field label="Status">
-            {bookingBusy || selectedLead.status === 'booked' || held
-              ? <span className="block text-sm text-text-secondary">{statusMeta[selectedLead.status].label}</span>
-              : <Select
-                label="Lead status"
-                value={selectedLead.status}
-                onChange={value => onStatusChange(value as CrmLeadStatus)}
-                options={statuses.filter(status => status !== 'booked')
-                  .map(status => ({ value: status, label: statusMeta[status].label }))}
-              />}
-          </Field>
-
-          <Field label="Notes" hint="Saved when you click away.">
-            <textarea
-              rows={4}
-              value={selectedLead.notes || ''}
-              onChange={event => onNotesChange(event.target.value)}
-              onBlur={onNotesBlur}
-              placeholder="Add notes about this lead"
-              className={`${controlCls} resize-none`}
-            />
-          </Field>
-
-          <Section title="Follow-up" description="Send a template or restart automations">
-            <div className="space-y-2">
-              <Select
-                label="Email template"
-                value={selectedTemplateId}
-                onChange={setSelectedTemplateId}
-                options={[
-                  { value: '', label: 'Choose an email template' },
-                  ...templates.map(template => ({ value: template.id, label: template.name })),
-                ]}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <PrimaryButton onClick={onSendTemplate} disabled={!selectedTemplateId}>
-                  <Send className="h-4 w-4" />
-                  Send email
-                </PrimaryButton>
-                <SecondaryButton onClick={onRetrigger}>
-                  <RefreshCcw className="h-4 w-4" />
-                  Restart automations
-                </SecondaryButton>
-              </div>
-            </div>
-          </Section>
-
-          <Section title={`Sent emails (${emailMessages.length})`}>
-            {detailLoading ? (
-              <div className="space-y-2" aria-busy="true">
-                <div className="h-14 animate-pulse rounded-lg bg-hover-app/60 motion-reduce:animate-none" />
-                <div className="h-14 animate-pulse rounded-lg bg-hover-app/60 motion-reduce:animate-none" />
-              </div>
-            ) : emailMessages.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border-app p-4 text-center text-xs text-text-secondary">
-                No emails sent to this lead yet. Choose a template above to send one.
-              </p>
-            ) : (
-              <ul className="divide-y divide-border-app overflow-hidden rounded-lg border border-border-app">
-                {emailMessages.map(message => (
-                  <li key={message.id} className="p-3">
-                    <p className="line-clamp-2 text-sm font-medium text-text-primary">
-                      {message.subject || message.template_name || 'Email message'}
-                    </p>
-                    <p className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary">
-                      <Clock3 className="h-3.5 w-3.5" />
-                      {new Date(message.sent_at || message.created_at).toLocaleString()}
-                      <span className="ml-auto capitalize text-emerald-500">{message.status}</span>
-                    </p>
-                  </li>
-                ))}
+              <ul className="space-y-2.5">
+                <ContactRow icon={<Mail />} value={selectedLead.email} />
+                {selectedLead.phone && <ContactRow icon={<Phone />} value={selectedLead.phone} />}
+                <ContactRow icon={<Clock3 />} value={`Added ${new Date(selectedLead.created_at).toLocaleString()}`} />
+                {therapistOrganization && <ContactRow icon={<UserPlus />} value={`Therapist: ${assignedTherapist}`} />}
               </ul>
-            )}
-          </Section>
+
+              <div className="booking-ui space-y-3">
+                {isOwner && team && <Field label="Assigned therapist" hint={selectedLead.status === 'booked' ? 'Cancel the confirmed booking before changing its therapist.' : undefined}>
+                  <select
+                    aria-label="Assign therapist to lead"
+                    value={String(selectedLead.assigned_user_id ?? '')}
+                    disabled={selectedLead.status === 'booked' || busy}
+                    onChange={event => onAssigneeChange(event.target.value || null)}
+                    className={controlCls}
+                  >
+                    <option value="">Unassigned (owner’s calendar)</option>
+                    {selectedLead.assigned_user_id != null && !assignableMembers.some(member => member.user_id === String(selectedLead.assigned_user_id)) &&
+                      <option value={String(selectedLead.assigned_user_id)} disabled>{assignedTherapist}</option>}
+                    {assignableMembers.map(member => <option key={member.user_id} value={member.user_id}>{member.full_name}</option>)}
+                  </select>
+                </Field>}
+                {assignmentError && <BookingError>{assignmentError}</BookingError>}
+                {assigning && <p role="status">Updating assignment…</p>}
+                {!therapistOrganization && calendar.error && <BookingError retry={calendar.retry}>{calendar.error}</BookingError>}
+                <LeadBooking
+                  lead={selectedLead}
+                  calendar={calendarForLead}
+                  calendarMemberName={assignedMember?.full_name}
+                  canConnectCalendar={canConnectLeadCalendar}
+                  onLeadChange={onLeadChange}
+                  onBusyChange={onBookingBusyChange}
+                  disabled={assigning}
+                />
+              </div>
+
+              <Field label="Status">
+                {busy || selectedLead.status === 'booked' || held
+                  ? <span className="block text-sm text-text-secondary">{statusMeta[selectedLead.status].label}</span>
+                  : <Select
+                    label="Lead status"
+                    value={selectedLead.status}
+                    onChange={value => onStatusChange(value as CrmLeadStatus)}
+                    options={statuses.filter(status => status !== 'booked')
+                      .map(status => ({ value: status, label: statusMeta[status].label }))}
+                  />}
+              </Field>
+
+              <Field label="Notes" hint="Saved when you click away.">
+                <textarea
+                  rows={4}
+                  disabled={busy}
+                  value={selectedLead.notes || ''}
+                  onChange={event => onNotesChange(event.target.value)}
+                  onBlur={onNotesBlur}
+                  placeholder="Add notes about this lead"
+                  className={`${controlCls} resize-none`}
+                />
+              </Field>
+
+              <Section title="Follow-up" description="Send a template or restart automations">
+                <div className="space-y-2">
+                  <Select
+                    label="Email template"
+                    value={selectedTemplateId}
+                    onChange={setSelectedTemplateId}
+                    options={[
+                      { value: '', label: 'Choose an email template' },
+                      ...templates.map(template => ({ value: template.id, label: template.name })),
+                    ]}
+                  />
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <PrimaryButton onClick={onSendTemplate} disabled={busy || !selectedTemplateId}>
+                      <Send className="h-4 w-4" />
+                      Send email
+                    </PrimaryButton>
+                    <SecondaryButton onClick={onRetrigger} disabled={busy}>
+                      <RefreshCcw className="h-4 w-4" />
+                      Restart automations
+                    </SecondaryButton>
+                  </div>
+                </div>
+              </Section>
+
+              <Section title={`Sent emails (${emailMessages.length})`}>
+                {emailMessages.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border-app p-4 text-center text-xs text-text-secondary">
+                    No emails sent to this lead yet. Choose a template above to send one.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-border-app overflow-hidden rounded-lg border border-border-app">
+                    {emailMessages.map(message => (
+                      <li key={message.id} className="p-3">
+                        <p className="line-clamp-2 text-sm font-medium text-text-primary">
+                          {message.subject || message.template_name || 'Email message'}
+                        </p>
+                        <p className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary">
+                          <Clock3 className="h-3.5 w-3.5" />
+                          {new Date(message.sent_at || message.created_at).toLocaleString()}
+                          <span className="ml-auto capitalize text-emerald-500">{message.status}</span>
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+          </>}
         </div>
       </aside>
     </dialog>

@@ -25,7 +25,7 @@
   display: inline-flex; align-items: center; gap: 8px; min-height: 44px; border: 1px solid var(--border-app);
   border-radius: 999px; padding: 8px 16px; background: var(--surface-app); white-space: nowrap;
 }
-.booking-health:hover { background: var(--hover-app); }
+@media (hover: hover) { .booking-health:hover { background: var(--hover-app); } }
 .booking-health span { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 
 .booking-nav { display: flex; flex-wrap: wrap; gap: 4px 16px; border-bottom: 1px solid var(--border-app); }
@@ -33,11 +33,12 @@
   display: inline-flex; align-items: center; min-height: 44px; border-bottom: 2px solid transparent;
   padding: 8px 4px; color: var(--text-secondary); font-weight: 600;
 }
-.booking-nav a:hover, .booking-nav a[aria-current='page'] { color: var(--text-primary); }
+.booking-nav a[aria-current='page'] { color: var(--text-primary); }
 .booking-nav a[aria-current='page'] { border-color: var(--primary-app); }
 .booking-nav a:active { background: var(--hover-app); }
 
 .booking-queue-grid, .booking-hours, .booking-calendar-grid { display: grid; gap: 16px; align-items: start; }
+.booking-calendar-grid.is-single { grid-template-columns: minmax(0, 1fr); }
 .booking-panel, .booking-manual {
   min-width: 0; display: grid; gap: 16px; padding: 16px; border: 1px solid var(--border-app);
   border-radius: var(--booking-panel-radius); background: var(--surface-app);
@@ -57,7 +58,7 @@
   display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px;
   padding: 12px; text-align: left; border-inline-start: 3px solid transparent;
 }
-.booking-request-list button:hover, .booking-request-list button:active { background: var(--hover-app); }
+.booking-request-list button:active { background: var(--hover-app); }
 .booking-request-list button[aria-pressed='true'] { border-color: var(--primary-app); background: var(--booking-tint); }
 .booking-request-list button:focus-visible { outline-offset: -2px; }
 .booking-request-list :is(strong, span) { display: block; }
@@ -66,6 +67,7 @@
 .booking-request { scroll-margin-block: 16px; }
 .booking-request[hidden] { display: none; }
 .booking-person { border-bottom: 1px solid var(--border-app); padding-bottom: 16px; }
+.booking-assigned-label { color: var(--primary-app) !important; font-size: 0.8125rem; font-weight: 600; }
 
 .booking-detail, .booking-form fieldset { min-width: 0; display: grid; gap: 12px; }
 .booking-detail > .booking-button { justify-self: start; }
@@ -97,9 +99,9 @@
   min-height: 44px; padding: 8px 12px; border: 1px solid var(--border-app); border-radius: var(--booking-control-radius);
   background: var(--surface-app); color: var(--text-primary); font-size: 0.8125rem; font-weight: 600; text-align: center;
 }
-.booking-button:hover:not(:disabled), .booking-button:active:not(:disabled) { background: var(--hover-app); }
+.booking-button:active:not(:disabled) { background: var(--hover-app); }
 .booking-button.booking-primary { background: var(--primary-app); border-color: transparent; color: var(--action-text); }
-.booking-button.booking-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-app) 85%, var(--text-primary)); }
+.booking-button.booking-primary:active:not(:disabled) { background: color-mix(in srgb, var(--primary-app) 85%, var(--text-primary)); }
 .booking-button.booking-danger { color: var(--danger-app); }
 .booking-button.booking-icon { min-width: 44px; padding-inline: 8px; }
 .booking-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -151,4 +153,13 @@
 }
 @media (min-width: 1024px) and (max-width: 1175px) {
   .booking-hours, .booking-queue-grid, .booking-calendar-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.booking-dialog { overscroll-behavior: contain; max-height: calc(100dvh - 32px); overflow: auto; }
+.booking-request-list, .booking-events { overscroll-behavior: contain; }
+.booking-button { -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) {
+  .booking-nav a:hover { color: var(--text-primary); }
+  .booking-request-list button:hover, .booking-button:hover:not(:disabled) { background: var(--hover-app); }
+  .booking-button.booking-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-app) 85%, var(--text-primary)); }
 }
